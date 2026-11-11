@@ -21,6 +21,8 @@
 (declare-function my/pairs-set-open-blocks "my-smartparens")
 (declare-function my/pairs-set-highlight "my-smartparens")
 (declare-function my/pairs-highlight "my-smartparens")
+(declare-function my/pairs-set-not-before-word "my-smartparens")
+(declare-function my/pairs-set-visual-wrap "my-smartparens")
 (declare-function my/drive-device-choices "my-drives")
 (declare-function my/drive-named "my-drives")
 (declare-function my/drive-set "my-drives")
@@ -305,6 +307,8 @@
           `((("type (") ,(if (and on (bound-and-true-p sp-autoinsert-pair)) (concat "(" c ")") (concat "(" c)))
             (("type ) in (foo" ,c ")") ,(if (and on (bound-and-true-p sp-autoskip-closing-pair))
                                              (concat "(foo)" c) (concat "(foo)" c ")")))
+            (("type ( at " ,c "foo") ,(if (and on (bound-and-true-p my/pairs-not-before-word))
+                                           (concat "(" c "foo") (concat "(" c ")foo")))
             (("backspace in (" ,c ")") ,(if (and on (bound-and-true-p sp-autodelete-pair)) c (concat c ")")))
             (("backspace after (foo)" ,c) ,(if (and on (bound-and-true-p smartparens-global-strict-mode))
                                                 (concat "(foo" c ")" (propertize "    stays balanced" 'face 'my/settings-doc))
@@ -363,9 +367,29 @@
 (my/defsetting 'pairs-blocks
   :section "Pairs" :title "Open blocks onto their own lines" :type 'toggle
   :doc "RET between {} [] () puts the closer two lines down and the cursor indented between."
-  :after 'smartparens :default nil
+  :after 'smartparens :default t
   :var 'my/pairs-open-blocks
   :set (lambda (on) (my/pairs-set-open-blocks on)))
+
+(my/defsetting 'pairs-before-word
+  :section "Pairs" :title "Not right before a word" :type 'toggle
+  :doc "With the cursor on foo, ( gives (foo, ready to wrap it, not ()foo."
+  :after 'smartparens :default t
+  :var 'my/pairs-not-before-word
+  :set (lambda (on) (my/pairs-set-not-before-word on)))
+
+(my/defsetting 'pairs-jsx
+  :section "Pairs" :title "Close JSX tags" :type 'toggle
+  :doc "Typing <div> in .jsx / .tsx adds </div> after the cursor, as HTML does."
+  :default t
+  :var 'my/pairs-close-jsx-tags)
+
+(my/defsetting 'pairs-visual-wrap
+  :section "Pairs" :title "Wrap the selection in visual mode" :type 'toggle
+  :doc "Select with v or V, then ( [ { \" ' ` puts the pair around it (takes those keys from vim in visual mode)."
+  :after 'smartparens :default nil
+  :var 'my/pairs-visual-wrap
+  :set (lambda (on) (my/pairs-set-visual-wrap on)))
 
 (my/defsetting 'pairs-strict
   :section "Pairs" :title "Strict mode" :type 'toggle
