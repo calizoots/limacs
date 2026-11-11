@@ -438,6 +438,7 @@
                                                 (call-interactively #'my/scratch-new-in)))))))
     ("Theme" "colours colors look dark light" my/load-theme)
     ("Problems" "errors warnings diagnostics lint" my/problems-toggle-panel)
+    ("Generated code" "build.rs out_dir codegen generated files" my/generated-pick)
     ("Settings" "preferences options config font size line numbers" my/settings-open))
   "Quick entries for Search Everywhere: (NAME ALSO-MATCHES ITEMS-OR-COMMAND).")
 
