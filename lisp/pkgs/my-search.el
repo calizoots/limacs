@@ -436,6 +436,8 @@
           ("New scratch in…" ,(my/search--do (if (fboundp 'my/with-vertico)
                                                   (my/with-vertico #'my/scratch-new-in)
                                                 (call-interactively #'my/scratch-new-in)))))))
+    ("New project" "template create react rust cargo app service luhproc" my/new-project)
+    ("Emacs Lisp scratch" "elisp scratch lisp eval" my/scratch-elisp)
     ("Theme" "colours colors look dark light" my/load-theme)
     ("Problems" "errors warnings diagnostics lint" my/problems-toggle-panel)
     ("Generated code" "build.rs out_dir codegen generated files" my/generated-pick)

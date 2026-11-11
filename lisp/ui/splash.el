@@ -10,7 +10,15 @@
 ;; Emacs when it's the last one.
 ;;
 ;; The page: quick actions, this project's recent files (or recent
-;; files anywhere), and recent projects.  Click, or j/k and RET.
+;; files anywhere), and recent projects.  Click, or j/k and RET, or the
+;; key beside an action:
+;;
+;;   n  new project (from a template)    e  the Emacs Lisp *scratch*
+;;   f  open a file      F  new file     E  a fresh Lisp scratch
+;;   s  search           p  open a project
+;;   t  terminal         l  load a session
+;;
+;; A new tab starts on this page too (Settings › Projects › New tabs show).
 
 (require 'cl-lib)
 (require 'seq)
@@ -19,6 +27,8 @@
 (declare-function my/project-current "projects")
 (declare-function my/project-known-roots "projects")
 (declare-function my/project-switch "projects")
+(declare-function my/project-open "projects")
+(declare-function my/scratch-elisp-new "buffers")
 (declare-function my/activity--sidebar-p "activity-bar")
 (declare-function nerd-icons-codicon "nerd-icons")
 (declare-function nerd-icons-icon-for-file "nerd-icons")
@@ -36,6 +46,7 @@
 (defface my/splash-item '((t)) "A clickable line.")
 (defface my/splash-dim '((t)) "Folders and key hints.")
 (defface my/splash-hover '((t)) "A line under the mouse.")
+(defface my/splash-key '((t)) "The key beside an action.")
 
 (defun my/splash-apply-theme (&rest _)
   (when (fboundp 'my/tab--mix)
@@ -45,7 +56,10 @@
       (set-face-attribute 'my/splash-heading nil :foreground (my/tab--mix fg bg 0.55) :height 0.85)
       (set-face-attribute 'my/splash-item nil :foreground (my/tab--mix fg bg 0.9))
       (set-face-attribute 'my/splash-dim nil :foreground (my/tab--mix fg bg 0.42))
-      (set-face-attribute 'my/splash-hover nil :background (my/tab--mix fg bg 0.1) :extend nil))))
+      (set-face-attribute 'my/splash-hover nil :background (my/tab--mix fg bg 0.1) :extend nil)
+      ;; no background: line spacing takes the colour above it, and the
+      ;; keys would join into one strip
+      (set-face-attribute 'my/splash-key nil :foreground (my/tab--mix fg bg 0.85) :weight 'semibold))))
 
 (defun my/splash--glyph (name)
   (or (ignore-errors
@@ -63,18 +77,29 @@
     (if (fboundp 'my/with-vertico) (my/with-vertico command) (call-interactively command))))
 
 (defun my/splash--start-items ()
-  "(ICON LABEL KEYS COMMAND) for the Start section."
-  `(("nf-cod-new_file" "New file…" "" ,(my/splash--vertico #'find-file))
-    ("nf-cod-go_to_file" "Open a file…" "SPC f f"
+  "(ICON LABEL PAGE-KEY KEYS COMMAND) for the Start section."
+  `(("nf-cod-new_folder" "New project…" "n" "SPC p n" my/new-project)
+    ("nf-cod-go_to_file" "Open a file…" "f" "SPC f f"
      ,(lambda () (interactive)
         (let ((cmd (lookup-key (and (boundp 'evil-normal-state-map) evil-normal-state-map)
                                (kbd "<leader>ff"))))
           (if (commandp cmd) (call-interactively cmd) (call-interactively #'find-file)))))
-    ("nf-cod-search" "Search everywhere" "SPC SPC" my/search-everywhere-popup)
-    ("nf-cod-folder_opened" "Open a project…" "SPC p o"
+    ("nf-cod-new_file" "New file…" "F" "" ,(my/splash--vertico #'find-file))
+    ("nf-cod-search" "Search everywhere" "s" "SPC SPC" my/search-everywhere-popup)
+    ("nf-cod-folder_opened" "Open a project…" "p" "SPC p o"
      ,(my/splash--vertico #'my/project-open))
-    ("nf-cod-terminal" "Terminal" "" my/activity-terminal)
-    ("nf-cod-history" "Load a session…" "SPC q l" my/session-pick-popup)))
+    ("nf-cod-symbol_namespace" "Emacs Lisp scratch" "e" "SPC b s" my/scratch-elisp)
+    ("nf-cod-terminal" "Terminal" "t" "" my/activity-terminal)
+    ("nf-cod-history" "Load a session…" "l" "SPC q l" my/session-pick-popup)))
+
+(defun my/splash-key (key)
+  "Do the Start action on KEY."
+  (if-let ((item (seq-find (lambda (item) (equal (nth 2 item) key)) (my/splash--start-items))))
+      (let ((command (nth 4 item)))
+        (if (and (symbolp command) (not (fboundp command)))
+            (user-error "%s isn't loaded" command)
+          (call-interactively command)))
+    (user-error "Nothing on %s" key)))
 
 (defun my/splash--root ()
   (and (fboundp 'my/project-current) (plist-get (my/project-current) :root)))
@@ -115,13 +140,14 @@
                       'help-echo help)
           "\n"))
 
-(defun my/splash--row (margin icon label right action &optional help)
+(defun my/splash--row (margin icon label right action &optional help key)
   (my/splash--line
    margin
    (concat (my/splash--glyph icon) "  "
            (propertize label 'face 'my/splash-item)
            (propertize " " 'display `(space :align-to ,(+ (length margin) 36)))
-           (propertize (my/splash--fit right 24) 'face 'my/splash-dim))
+           (if key (concat (propertize key 'face 'my/splash-key) "    ") "")
+           (propertize (my/splash--fit right (if key 20 24)) 'face 'my/splash-dim))
    action help))
 
 (defun my/splash--file-row (margin file root)
@@ -160,9 +186,9 @@
             "\n\n\n")
     (insert margin (propertize "START" 'face 'my/splash-heading) "\n")
     (dolist (item (my/splash--start-items))
-      (pcase-let ((`(,icon ,label ,keys ,command) item))
+      (pcase-let ((`(,icon ,label ,key ,keys ,command) item))
         (when (or (not (symbolp command)) (fboundp command))
-          (my/splash--row margin icon label keys command))))
+          (my/splash--row margin icon label keys command nil key))))
     (insert "\n")
     (let ((files (my/splash--recent-files root 7)))
       (when files
@@ -280,6 +306,22 @@
     (when (eq window (selected-window)) (set-buffer buffer))
     window))
 
+;;; new tabs
+;; ---------------------------------------------------------------------
+
+(defvar my/splash-new-tab 'welcome
+  "What a new tab shows: `welcome' (this page) or `scratch'.")
+
+(defun my/splash-new-tab-buffer ()
+  "The buffer a new tab starts on (see `tab-bar-new-tab-choice')."
+  (if (eq my/splash-new-tab 'scratch)
+      (get-buffer-create "*scratch*")
+    (let ((buffer (my/splash-buffer)))
+      (with-current-buffer buffer (my/splash-render))
+      buffer)))
+
+(setq tab-bar-new-tab-choice #'my/splash-new-tab-buffer)
+
 ;;; keeping a place for code
 ;; ---------------------------------------------------------------------
 
@@ -322,7 +364,13 @@ signals an error, so :q goes on to close the tab, as on a lone window."
     "k" #'my/splash-previous
     [down-mouse-1] #'ignore
     [mouse-1] #'my/splash-click
-    "g" (lambda () (interactive) (my/splash-render))))
+    "g" (lambda () (interactive) (my/splash-render)))
+  ;; the keys beside the Start actions
+  (dolist (key '("n" "f" "F" "s" "p" "e" "E" "t" "l"))
+    (evil-define-key 'normal my/splash-mode-map key
+      (if (equal key "E")
+          #'my/scratch-elisp-new
+        (lambda () (interactive) (my/splash-key key))))))
 
 (my/splash-apply-theme)
 (dolist (fn '(load-theme enable-theme disable-theme))

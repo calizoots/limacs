@@ -32,6 +32,7 @@
 ;; ---------------------------------------------------------------------
 ;; SPC b s  the *scratch* buffer (made again if it was killed)
 ;; SPC b n  a new scratch buffer in the language you're in
+;; (the Welcome page: e the Lisp *scratch*, E a fresh one)
 
 (defvar my/scratch-modes
   '(("Rust" . rust-mode) ("TypeScript" . typescript-ts-mode) ("JavaScript" . js-ts-mode)
@@ -43,7 +44,32 @@
 (defun my/scratch ()
   "Go to the *scratch* buffer."
   (interactive)
-  (scratch-buffer))
+  (my/scratch-elisp))
+
+(defun my/scratch--note ()
+  "Emacs's usual comment for the top of *scratch*."
+  (substitute-command-keys
+   (or (ignore-errors (eval (car (get 'initial-scratch-message 'standard-value)) t))
+       ";; This buffer is for text that is not saved, and for Lisp evaluation.\n\n")))
+
+(defun my/scratch-elisp (&optional fresh)
+  "The Emacs Lisp *scratch* buffer, Emacs's usual comment at the top when
+it's empty.  With FRESH (prefix argument), a new one beside it."
+  (interactive "P")
+  (let ((buffer (if fresh (generate-new-buffer "*scratch*") (get-buffer-create "*scratch*"))))
+    (with-current-buffer buffer
+      (unless (derived-mode-p 'lisp-interaction-mode) (lisp-interaction-mode))
+      (when (zerop (buffer-size))
+        (insert (my/scratch--note))
+        (set-buffer-modified-p nil)))
+    (switch-to-buffer buffer)
+    (goto-char (point-max))
+    buffer))
+
+(defun my/scratch-elisp-new ()
+  "A fresh Emacs Lisp scratch buffer, with the usual comment."
+  (interactive)
+  (my/scratch-elisp t))
 
 (defun my/scratch--name (mode)
   (let* ((lang (downcase (string-remove-suffix "-mode" (string-remove-suffix "-ts-mode" (symbol-name mode)))))

@@ -48,6 +48,7 @@
 (require 'my-treesit)
 (require 'my-code)
 (require 'my-editing)
+(require 'my-new-project)
 (require 'my-generated)
 (require 'my-hover)
 

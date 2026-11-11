@@ -652,6 +652,27 @@
   :doc "Share of the window the Problems panel takes."
   :var 'my/problems-height)
 
+;;; projects
+;; ---------------------------------------------------------------------
+
+(my/defsetting 'new-project-directory
+  :section "Projects" :title "New projects go in" :type 'directory
+  :doc "Where New project (SPC p n, n on the Welcome page) makes them; it remembers the last one used."
+  :var 'my/new-project-directory)
+
+(my/defsetting 'project-templates
+  :section "Projects" :title "Project templates" :type 'action
+  :label "Open the folder"
+  :doc "One folder per template; a new folder is a new template (README.md there says how)."
+  :action (lambda () (dired-other-window (bound-and-true-p my/templates-directory))))
+
+(my/defsetting 'new-tab-page
+  :section "Projects" :title "New tabs show" :type 'choice
+  :doc "What a new tab starts on."
+  :choices '(("Welcome page" . welcome) ("*scratch*" . scratch))
+  :default 'welcome
+  :var 'my/splash-new-tab)
+
 ;;; sessions
 ;; ---------------------------------------------------------------------
 

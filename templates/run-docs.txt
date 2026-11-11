@@ -1,0 +1,24 @@
+;; Run configurations for {{name}}
+;; (Emacs: SPC r r runs one · SPC r p the Run panel · SPC r a adds one · SPC r e this file)
+;;
+;; Cargo.toml, package.json scripts, Makefile targets, go.mod and build.zig
+;; are found on their own; this file adds your own on top.  Each entry is
+;; a plist:
+;;
+;;   :name     what it's called in the Run panel and SPC r r
+;;   :command  a string, run by sh -c (so cd, &&, pipes and $VARS work)
+;;             or a list, run as it is: ("cargo" "run" "--release")
+;;   :kind     server: something that keeps running (a dev server, the app).
+;;             Servers are listed on the Services page (SPC r S) with their
+;;             ports, memory and cpu, and A in the panel starts them all.
+;;   :watch    t: run it again whenever you save a file in the project
+;;             (w in the panel switches this on and off)
+;;   :group    ("name" "name" …): run those configurations side by side
+;;
+;; More examples:
+;;   (:name "migrate" :command "sqlx migrate run")
+;;   (:name "dev" :command "npm run dev -- --host" :kind server)
+;;   (:name "release build" :command ("cargo" "build" "--release"))
+;;   (:name "everything" :group ("api" "web"))
+;;
+;; Saved changes show the next time the panel refreshes (g).
