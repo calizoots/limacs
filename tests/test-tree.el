@@ -120,3 +120,17 @@
         ;; zz.rs goes after the last child: before src's row
         (should (equal (my/tree--landing (expand-file-name "src/zz.rs" dir) (file-name-as-directory old) rows)
                        '(after . 40)))))))
+
+(ert-deftest tree/some-dotfiles-always-show ()
+  (require 'neotree)
+  (my-test-with-dir dir
+    (dolist (f '(".gitignore" ".emacs-run.eld" ".emacs-containers.eld" ".env" "main.rs"))
+      (my-test-write dir f "x"))
+    (let* ((neo-buffer--show-hidden-file-p nil)
+           (files (mapcar #'file-name-nondirectory (cdr (neo-buffer--get-nodes dir)))))
+      (should (member ".gitignore" files))
+      (should (member ".emacs-run.eld" files))
+      (should (member ".emacs-containers.eld" files))
+      (should (member "main.rs" files))
+      ;; other dotfiles stay hidden
+      (should-not (member ".env" files)))))

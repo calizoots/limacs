@@ -555,6 +555,22 @@ aren't shown."
                 (let ((xy (posn-x-y (posn-at-point))))
                   (list (list (car xy) (+ (cdr xy) (frame-char-height))) (selected-window))))))
 
+;;; dotfiles that always show
+;; ---------------------------------------------------------------------
+;; Dotfiles stay hidden (' shows them), except these, which you edit often.
+
+(defvar my/tree-always-shown '(".gitignore" ".emacs-containers.eld" ".emacs-run.eld")
+  "File names the tree shows even while hidden files are hidden.")
+
+(defun my/tree--keep-shown (fn node)
+  "NeoTree's hidden-file filter (FN), letting `my/tree-always-shown' through."
+  (if (member (file-name-nondirectory (directory-file-name node)) my/tree-always-shown)
+      node
+    (funcall fn node)))
+
+(with-eval-after-load 'neotree
+  (advice-add 'neo-util--hidden-path-filter :around #'my/tree--keep-shown))
+
 ;;; looks: a highlighted row instead of a cursor box
 ;; ---------------------------------------------------------------------
 
