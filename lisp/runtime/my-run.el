@@ -782,6 +782,39 @@ the url (or the command)."
 (with-eval-after-load 'which-key
   (which-key-add-key-based-replacements "SPC r" "run"))
 
+;;; sessions: servers that were running
+;; ---------------------------------------------------------------------
+
+(defvar my/session-restart-servers nil
+  "Non-nil: loading a session starts again the servers that were running.")
+
+(declare-function my/session-path-skipped-p "my-session")
+
+(defun my/run--session-save ()
+  (delq nil
+        (mapcar (lambda (task)
+                  (when (and (my/task-live-p task) (eq (my/task-kind task) 'server) (my/task-project task))
+                    (list :root (my/task-project task) :name (my/task-name task)
+                          :command (my/task-command task))))
+                (my/task-all))))
+
+(defun my/run--session-restore (servers)
+  (when my/session-restart-servers
+    (dolist (server servers)
+      (let ((root (plist-get server :root)))
+        (when (and (file-directory-p root)
+                   (not (and (fboundp 'my/session-path-skipped-p) (my/session-path-skipped-p root))))
+          (my/run-start (list :name (plist-get server :name) :command (plist-get server :command)
+                              :kind 'server)
+                        root))))))
+
+(with-eval-after-load 'my-session
+  (my/session-define-part 'servers
+    :save #'my/run--session-save
+    :restore #'my/run--session-restore
+    :describe (lambda (servers) (and servers (format "%d server%s" (length servers)
+                                                     (if (cdr servers) "s" ""))))))
+
 (provide 'my-run)
 
 ;;; my-run.el ends here

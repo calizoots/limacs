@@ -14,7 +14,17 @@
 ;;
 ;; Buffers are rebuilt from what they showed: files and folders reopen,
 ;; terminals start again in the same folder, the music page, Run panel
-;; and Services page come back.  Running processes don't.
+;; and Services page come back.
+;;
+;; Beyond the windows, a session keeps "parts": state other modules ask
+;; it to keep (`my/session-define-part').  Today:
+;;
+;;   music      the queue, the track and where in it, playing or paused,
+;;              volume, shuffle and repeat (my-music.el)
+;;   tree       which folders were open in each project's NeoTree (my-tree.el)
+;;   scratch    the text of scratch buffers (buffers.el)
+;;   servers    which servers were running, started again if you like
+;;              (my-run.el; Settings › Sessions)
 ;;
 ;; Keys (normal state)
 ;; ---------------------------------------------------------------------
@@ -48,6 +58,59 @@ overwrite the last session with an empty one.")
 
 (defvar my/session-current nil
   "Name of the session loaded last, the default for SPC q s.")
+
+;;; parts: more than windows
+;; ---------------------------------------------------------------------
+
+(defvar my/session--skipped-p (lambda (_) nil)
+  "While parts restore: whether a path's drive was skipped.")
+
+(defvar my/session-parts nil
+  "State sessions keep besides windows: (NAME . PROPS), see `my/session-define-part'.")
+
+(defun my/session-define-part (name &rest props)
+  "Have sessions keep part NAME.  PROPS:
+:save     a function returning the part's data (nil: nothing to keep)
+:restore  a function given that data, to put it back
+:when     `before' to restore before the tabs (buffers their windows
+          show), else after them
+:paths    a function given the data, returning (PATH . PURPOSE) it
+          needs, so missing drives are asked for first
+:describe a function given the data, returning a few words for the
+          session picker (\"♪ Song\")"
+  (setf (alist-get name my/session-parts) props))
+
+(defun my/session--save-parts ()
+  (let (parts)
+    (pcase-dolist (`(,name . ,props) my/session-parts)
+      (let ((data (condition-case err (funcall (plist-get props :save))
+                    (error (message "Session: couldn't save %s: %s" name (error-message-string err)) nil))))
+        (when data (push (cons name data) parts))))
+    (nreverse parts)))
+
+(defun my/session--restore-parts (data when)
+  "Put back DATA's parts that restore at WHEN (`before' or `after')."
+  (pcase-dolist (`(,name . ,saved) (plist-get data :parts))
+    (let ((props (alist-get name my/session-parts)))
+      (when (and props (eq (if (eq (plist-get props :when) 'before) 'before 'after) when))
+        (condition-case err (funcall (plist-get props :restore) saved)
+          (error (message "Session: couldn't restore %s: %s" name (error-message-string err))))))))
+
+(defun my/session--part-paths (data)
+  (let (paths)
+    (pcase-dolist (`(,name . ,saved) (plist-get data :parts))
+      (when-let ((fn (plist-get (alist-get name my/session-parts) :paths)))
+        (setq paths (append paths (ignore-errors (funcall fn saved))))))
+    paths))
+
+(defun my/session--part-words (data)
+  "What DATA's parts say about themselves, for the picker."
+  (let (words)
+    (pcase-dolist (`(,name . ,saved) (plist-get data :parts))
+      (when-let* ((fn (plist-get (alist-get name my/session-parts) :describe))
+                  (text (ignore-errors (funcall fn saved))))
+        (push text words)))
+    (nreverse words)))
 
 ;;; files
 ;; ---------------------------------------------------------------------
@@ -104,7 +167,9 @@ overwrite the last session with an empty one.")
       (list 'containers (and (stringp (bound-and-true-p my/containers--root)) my/containers--root)))
      ((derived-mode-p 'ghostel-mode 'vterm-mode 'shell-mode 'eshell-mode)
       (list 'terminal (expand-file-name default-directory)))
-     ((equal (buffer-name) "*scratch*") '(scratch)))))
+     ((equal (buffer-name) "*scratch*") '(scratch))
+     ;; other scratch buffers: their text is kept by the scratch part
+     ((string-prefix-p "*scratch" (buffer-name)) (list 'scratch (buffer-name))))))
 
 (defun my/session--desc-path (desc)
   "The file or folder DESC needs, if any."
@@ -140,7 +205,8 @@ overwrite the last session with an empty one.")
     ('(services) (and (fboundp 'my/services-mode) (my/session--services-buffer)))
     (`(containers ,root) (and (fboundp 'my/containers--buffer) (my/containers--buffer root)))
     (`(terminal ,dir) (and (file-directory-p dir) (my/session--terminal dir)))
-    ('(scratch) (get-scratch-buffer-create))))
+    ('(scratch) (get-scratch-buffer-create))
+    (`(scratch ,name) (get-buffer name))))
 
 ;;; window states
 ;; ---------------------------------------------------------------------
@@ -181,11 +247,12 @@ overwrite the last session with an empty one.")
 
 (defun my/session--data ()
   (let ((current (tab-bar--current-tab-index)))
-    (list :version 1
+    (list :version 2
           :saved (float-time)
           :current current
           :tabs (seq-map-indexed (lambda (tab i) (my/session--tab-data tab (= i current)))
-                                 (funcall tab-bar-tabs-function)))))
+                                 (funcall tab-bar-tabs-function))
+          :parts (my/session--save-parts))))
 
 (defun my/session--empty-p (data)
   "Non-nil if DATA is just a lone scratch tab (not worth saving)."
@@ -289,7 +356,7 @@ SKIPPED-P tells whether a path's drive was skipped."
         (dolist (entry (plist-get tab :buffers))
           (when-let ((path (my/session--desc-path (cdr entry))))
             (push (cons path (if (equal (cdr entry) '(music)) "Music" purpose)) paths)))))
-    (nreverse paths)))
+    (append (nreverse paths) (my/session--part-paths data))))
 
 (defun my/session-load (name)
   "Replace the tabs with session NAME's."
@@ -316,6 +383,8 @@ SKIPPED-P tells whether a path's drive was skipped."
               (alist-get 'my-project-id (cdr tab)) nil
               (alist-get 'explicit-name (cdr tab)) nil))
       (delete-other-windows)
+      ;; parts the tabs' buffers need (scratch text) come first
+      (my/session--restore-parts data 'before)
       (cl-loop for tab in tabs for i from 0 do
                (unless (zerop i) (tab-bar-new-tab-to -1) (my/session--leave-side-window))
                (my/session--restore-tab tab skipped-p))
@@ -326,6 +395,9 @@ SKIPPED-P tells whether a path's drive was skipped."
         (tab-bar-tabs-set all))
       (when (fboundp 'my/tab-keep-pinned-right) (my/tab-keep-pinned-right))
       (tab-bar-select-tab (1+ current))
+      ;; the rest (music, the trees' folders, servers) once the tabs are there
+      (let ((my/session--skipped-p skipped-p))
+        (my/session--restore-parts data 'after))
       (force-mode-line-update t)
       (unless (member name '("last" "previous"))
         (setq my/session-current name))
@@ -334,6 +406,10 @@ SKIPPED-P tells whether a path's drive was skipped."
                (if skipped
                    (format ", skipped %s" (mapconcat (lambda (d) (plist-get d :title)) skipped " and "))
                  "")))))
+
+(defun my/session-path-skipped-p (path)
+  "Non-nil if PATH's drive was skipped while loading this session."
+  (funcall my/session--skipped-p path))
 
 (defun my/session--leave-side-window ()
   "Select a normal window if a side panel (Run, containers...) has focus."
@@ -388,6 +464,7 @@ SKIPPED-P tells whether a path's drive was skipped."
     (concat (format "%d tab%s · " (length tabs) (if (= (length tabs) 1) "" "s"))
             (string-join (seq-take names 5) ", ")
             (if (> (length names) 5) ", …" "")
+            (mapconcat (lambda (words) (concat " · " words)) (my/session--part-words data) "")
             " · " (my/session--ago (or (plist-get data :saved) 0))
             (if missing
                 (propertize (concat "  needs " (mapconcat (lambda (d) (plist-get d :name)) missing " + "))

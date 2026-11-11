@@ -3363,6 +3363,94 @@ Each item is \"--\" (a separator), (LABEL :sub ITEMS) for a submenu,
   (which-key-add-key-based-replacements "SPC m" "music")
   (which-key-add-key-based-replacements "SPC m d" "output device"))
 
+;;; sessions: what was playing
+;; ---------------------------------------------------------------------
+;; A session keeps the queue, the track and where in it, whether it was
+;; playing, the volume, shuffle and repeat; loading it puts them back
+;; (Settings › Sessions says whether it plays again or waits paused).
+
+(defvar my/session-resume-music t
+  "When a session loads: t plays again if it was playing, `paused' loads
+the track paused where it was, nil leaves music alone.")
+
+(defvar my/music--resume nil "(FILE . SECONDS): jump there when FILE starts.")
+
+(defvar emms-playing-time)
+(defvar emms-random-playlist)
+(defvar emms-repeat-track)
+(declare-function emms-seek-to "emms")
+(declare-function emms-track-name "emms")
+(declare-function emms-toggle-random-playlist "emms")
+
+(defun my/music--session-save ()
+  (when (and (featurep 'emms) (my/music--queue-items))
+    (let* ((items (my/music--queue-items))
+           (current (seq-find (lambda (item) (nth 2 item)) items))
+           (track (and current (nth 1 current))))
+      (list :queue (mapcar (lambda (item) (emms-track-name (nth 1 item))) items)
+            :current (and track (emms-track-name track))
+            :title (and track (my/music--description track))
+            :playing (and emms-player-playing-p (not emms-player-paused-p) t)
+            :position (and emms-player-playing-p (bound-and-true-p emms-playing-time))
+            :volume my/music-volume
+            :shuffle (and (bound-and-true-p emms-random-playlist) t)
+            :repeat-playlist (and (bound-and-true-p emms-repeat-playlist) t)
+            :repeat-track (and (bound-and-true-p emms-repeat-track) t)))))
+
+(defun my/music--resume-position ()
+  "When the track a session left off in starts: jump to where it was."
+  (when-let* ((resume my/music--resume)
+              (track (emms-playlist-current-selected-track)))
+    (setq my/music--resume nil)
+    (when (and (equal (emms-track-name track) (car resume)) (> (cdr resume) 2))
+      (run-at-time 0.4 nil (lambda () (ignore-errors (emms-seek-to (cdr resume))))))))
+
+(defun my/music--session-restore (data)
+  (when (and my/session-resume-music (plist-get data :queue)
+             (file-directory-p my/music-directory))
+    (require 'emms)
+    (let ((files (seq-filter #'file-exists-p (plist-get data :queue)))
+          (current (plist-get data :current)))
+      (when files
+        (when emms-player-playing-p (emms-stop))
+        (with-current-emms-playlist
+          (let ((inhibit-read-only t))
+            (emms-playlist-clear)
+            (dolist (file files) (emms-playlist-insert-track (emms-track 'file file)))
+            ;; select the track it was on
+            (goto-char (point-min))
+            (let ((found nil))
+              (while (and (not found) (not (eobp)))
+                (let ((track (emms-playlist-track-at (point))))
+                  (if (and track current (equal (emms-track-name track) current))
+                      (setq found (point))
+                    (forward-line 1))))
+              (if found (emms-playlist-select found) (emms-playlist-select-first)))))
+        (setq my/music-volume (or (plist-get data :volume) my/music-volume)
+              emms-repeat-playlist (plist-get data :repeat-playlist)
+              emms-repeat-track (plist-get data :repeat-track))
+        (unless (eq (and (bound-and-true-p emms-random-playlist) t) (plist-get data :shuffle))
+          (emms-toggle-random-playlist))
+        (my/music--save-state)
+        (when (and current (plist-get data :position))
+          (setq my/music--resume (cons current (plist-get data :position))))
+        ;; "paused" loads it without a sound: play carries on from where it was
+        (when (and (plist-get data :playing) (eq my/session-resume-music t))
+          (emms-start))
+        (my/music-page-refresh)))))
+
+(with-eval-after-load 'emms
+  (add-hook 'emms-player-started-hook #'my/music--resume-position))
+
+(with-eval-after-load 'my-session
+  (my/session-define-part 'music
+    :save #'my/music--session-save
+    :restore #'my/music--session-restore
+    :paths (lambda (data) (and my/session-resume-music (plist-get data :queue)
+                               (list (cons my/music-directory "Music"))))
+    :describe (lambda (data) (when-let ((title (plist-get data :title)))
+                               (concat (if (plist-get data :playing) "♪ " "♪ paused: ") title)))))
+
 (provide 'my-music)
 
 ;;; my-music.el ends here

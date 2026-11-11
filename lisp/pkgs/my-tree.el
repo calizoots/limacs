@@ -620,6 +620,63 @@ aren't shown."
       [down-mouse-3] #'my/tree-menu
       [mouse-3] #'ignore)))
 
+;;; sessions: which folders were open
+;; ---------------------------------------------------------------------
+;; A session keeps each project's open folders; loading it opens them
+;; again, in trees that are showing now and in the others when they open.
+
+(defvar neo-buffer--expanded-node-list)
+(declare-function neo-buffer--refresh "neotree")
+(declare-function my/project-neotree-buffer "projects")
+(defvar my/projects)
+
+(defvar my/tree--pending (make-hash-table :test #'equal)
+  "Project root -> folders to open when its tree next opens.")
+
+(defun my/tree--session-save ()
+  (let (trees)
+    (dolist (project (bound-and-true-p my/projects))
+      (when-let ((buffer (and (fboundp 'my/project-neotree-buffer) (my/project-neotree-buffer project))))
+        (let ((open (buffer-local-value 'neo-buffer--expanded-node-list buffer)))
+          (when open (push (cons (plist-get project :root) open) trees)))))
+    ;; trees not opened this time keep what they had
+    (maphash (lambda (root open) (unless (assoc root trees) (push (cons root open) trees)))
+             my/tree--pending)
+    trees))
+
+(defun my/tree--apply (buffer folders)
+  "Open FOLDERS in the tree BUFFER."
+  (with-current-buffer buffer
+    (setq neo-buffer--expanded-node-list
+          (delete-dups (append (seq-filter #'file-directory-p folders) neo-buffer--expanded-node-list))))
+  (when-let ((window (get-buffer-window buffer t)))
+    (with-selected-window window (ignore-errors (neo-buffer--refresh t)))))
+
+(defun my/tree--session-restore (trees)
+  (pcase-dolist (`(,root . ,folders) trees)
+    (let* ((project (and (fboundp 'my/project-by-root) (my/project-by-root root)))
+           (buffer (and project (my/project-neotree-buffer project))))
+      (if buffer
+          (my/tree--apply buffer folders)
+        (puthash root folders my/tree--pending)))))
+
+(defun my/tree--open-pending (&rest _)
+  "After a project's tree opens: the folders a session had open in it."
+  (when-let* ((project (and (fboundp 'my/project-current) (my/project-current)))
+              (root (plist-get project :root))
+              (folders (gethash root my/tree--pending))
+              (buffer (my/project-neotree-buffer project)))
+    (remhash root my/tree--pending)
+    (my/tree--apply buffer folders)))
+
+(with-eval-after-load 'my-neotree
+  (advice-add 'my/neotree-open :after #'my/tree--open-pending))
+
+(with-eval-after-load 'my-session
+  (my/session-define-part 'tree
+    :save #'my/tree--session-save
+    :restore #'my/tree--session-restore))
+
 (provide 'my-tree)
 
 ;;; my-tree.el ends here

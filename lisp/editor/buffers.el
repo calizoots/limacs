@@ -110,6 +110,45 @@ it's empty.  With FRESH (prefix argument), a new one beside it."
   (which-key-add-key-based-replacements "SPC b s" "scratch")
   (which-key-add-key-based-replacements "SPC b n" "new scratch (this language)"))
 
+;;; sessions: scratch buffers keep their text
+;; ---------------------------------------------------------------------
+
+(defun my/scratch--session-save ()
+  (let (kept)
+    (dolist (buffer (buffer-list))
+      (with-current-buffer buffer
+        (when (and (string-prefix-p "*scratch" (buffer-name))
+                   (not buffer-file-name)
+                   (> (buffer-size) 0)
+                   (not (equal (buffer-string) (my/scratch--note))))
+          (push (list :name (buffer-name) :mode major-mode
+                      :text (buffer-substring-no-properties (point-min) (point-max))
+                      :point (point))
+                kept))))
+    (nreverse kept)))
+
+(defun my/scratch--session-restore (kept)
+  (dolist (entry kept)
+    (let ((buffer (get-buffer-create (plist-get entry :name))))
+      (with-current-buffer buffer
+        ;; never over something written since
+        (when (or (zerop (buffer-size)) (equal (buffer-string) (my/scratch--note)))
+          (let ((mode (plist-get entry :mode)))
+            (unless (eq major-mode mode)
+              (cl-letf (((symbol-function 'lsp) #'ignore)
+                        ((symbol-function 'lsp-deferred) #'ignore))
+                (if (fboundp mode) (funcall mode) (lisp-interaction-mode)))))
+          (erase-buffer)
+          (insert (plist-get entry :text))
+          (goto-char (min (point-max) (or (plist-get entry :point) (point-max))))
+          (set-buffer-modified-p nil))))))
+
+(with-eval-after-load 'my-session
+  (my/session-define-part 'scratch
+    :when 'before
+    :save #'my/scratch--session-save
+    :restore #'my/scratch--session-restore))
+
 (provide 'buffers)
 
 ;;; buffers.el ends here

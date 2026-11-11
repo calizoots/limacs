@@ -689,6 +689,19 @@
          (setq my/session-autosave-seconds n)
          (when (fboundp 'my/session-restart-autosave) (my/session-restart-autosave))))
 
+(my/defsetting 'session-music
+  :section "Sessions" :title "Music when a session loads" :type 'choice
+  :doc "Sessions remember the queue, the track and where in it, volume, shuffle and repeat."
+  :choices '(("Play on" . t) ("Paused" . paused) ("Leave it" . nil))
+  :default t
+  :var 'my/session-resume-music)
+
+(my/defsetting 'session-servers
+  :section "Sessions" :title "Start servers that were running" :type 'toggle
+  :doc "Dev servers and apps (Run, :kind server) that were up when the session was saved start again."
+  :default nil
+  :var 'my/session-restart-servers)
+
 ;;; drives
 ;; ---------------------------------------------------------------------
 
