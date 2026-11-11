@@ -141,4 +141,74 @@
     (cl-letf (((symbol-function 'my/drive-partitions) (lambda () nil)))
       (should (rassoc "/dev/b" (my/drive-device-choices "/dev/b"))))))
 
+;;; Emacs's own options and commands
+
+(defcustom my-test-opt-flag nil "A test switch." :type 'boolean :group 'emacs)
+(defcustom my-test-opt-size 3 "A test size." :type 'integer :group 'emacs)
+(defcustom my-test-opt-style 'round "A test style."
+  :type '(choice (const :tag "Round" round) (const :tag "Square" square)) :group 'emacs)
+(defcustom my-test-opt-list '(a b) "A test list." :type '(repeat symbol) :group 'emacs)
+(defun my-test-opt-command () "Do the test thing." (interactive) 'done)
+
+(ert-deftest settings/emacs-options-get-the-right-control ()
+  (should (eq (plist-get (my/settings--option-type 'my-test-opt-flag) :type) 'toggle))
+  (should (eq (plist-get (my/settings--option-type 'my-test-opt-size) :type) 'number))
+  (let ((style (my/settings--option-type 'my-test-opt-style)))
+    (should (eq (plist-get style :type) 'choice))
+    (should (equal (plist-get style :choices) '(("Round" . round) ("Square" . square)))))
+  (should (eq (plist-get (my/settings--option-type 'my-test-opt-list) :type) 'lisp)))
+
+(ert-deftest settings/search-finds-emacs-options ()
+  (let ((found (mapcar (lambda (s) (plist-get s :var)) (my/settings--option-results "my-test-opt"))))
+    (should (memq 'my-test-opt-flag found))
+    (should (memq 'my-test-opt-size found)))
+  ;; every word has to match, in the name or the docs
+  (should (equal (mapcar (lambda (s) (plist-get s :var)) (my/settings--option-results "my-test-opt switch"))
+                 '(my-test-opt-flag))))
+
+(ert-deftest settings/emacs-options-are-remembered ()
+  (my-test-with-settings
+   (let ((my/settings--emacs-saved nil))
+     (my/settings-set 'emacs:my-test-opt-size 7)
+     (should (= my-test-opt-size 7))
+     (should (equal (cdr (assq 'emacs:my-test-opt-size (my/settings--saved))) 7))
+     ;; found again at startup, though the page doesn't define it
+     (setq my-test-opt-size 3)
+     (my/settings-apply-saved)
+     (should (= my-test-opt-size 7))
+     ;; and listed without searching
+     (should (memq 'my-test-opt-size (mapcar (lambda (s) (plist-get s :var)) (my/settings--option-results nil))))
+     (my/settings-set 'emacs:my-test-opt-size 3)
+     (should-not (assq 'emacs:my-test-opt-size (my/settings--saved))))))
+
+(ert-deftest settings/an-option-set-before-its-package-loads ()
+  (my-test-with-settings
+   (let ((my/settings--emacs-saved nil))
+     (makunbound 'my-test-late-opt)
+     (my/settings-set 'emacs:my-test-late-opt 42)
+     (eval '(defcustom my-test-late-opt 1 "Late." :type 'integer :group 'emacs) t)
+     (should (= my-test-late-opt 42)))))
+
+(ert-deftest settings/pinning ()
+  (my-test-with-settings
+   (my/settings--toggle-pin 'my-test-opt-flag)
+   (should (memq 'my-test-opt-flag (my/settings--pins)))
+   (should (memq 'my-test-opt-flag (mapcar (lambda (s) (plist-get s :var)) (my/settings--option-results nil))))
+   (my/settings--toggle-pin 'my-test-opt-flag)
+   (should-not (my/settings--pins))))
+
+(ert-deftest settings/search-finds-commands ()
+  (let ((found (my/settings--command-results "my-test-opt-com")))
+    (should (equal (plist-get (car found) :title) "my-test-opt-command"))
+    (should (eq (funcall (plist-get (car found) :action)) 'done))))
+
+(ert-deftest settings/search-shows-all-three ()
+  (with-temp-buffer
+    (my/settings-mode)
+    (my/settings-filter "my-test-opt")
+    (should (string-match-p "EMACS OPTIONS" (buffer-string)))
+    (should (string-match-p "COMMANDS" (buffer-string)))
+    (my/settings-filter "zzqqxx-nothing")
+    (should (string-match-p "Nothing matches" (buffer-string)))))
+
 ;;; test-settings.el ends here

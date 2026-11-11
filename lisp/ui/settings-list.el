@@ -12,6 +12,7 @@
 (require 'seq)
 (require 'subr-x)
 (require 'settings-page)
+(require 'settings-emacs)
 
 (declare-function my/load-theme "themes")
 (declare-function my/indent-apply "my-editing")

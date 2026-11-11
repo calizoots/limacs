@@ -23,7 +23,9 @@
 ;;   j / k  next / previous     RET or SPC  toggle, pick, type or press
 ;;   h / l  or  - / +  step a number down (or the previous choice) / up
 ;;   TAB / S-TAB  next / previous section       t  try the section out
-;;   /  filter (empty shows all)    r  reset to default    q  close
+;;   / or s  search as you type: this page, every Emacs option, and
+;;           commands (with their keys); RET keeps it, C-g puts it back
+;;   p  pin an Emacs option onto the page    r  reset    q  close
 
 (require 'cl-lib)
 (require 'seq)
@@ -81,8 +83,20 @@ show under the heading), :try (a function that opens a playground).")
 (defun my/settings--section (name)
   (alist-get name my/settings-sections nil nil #'equal))
 
+(defvar my/settings-sources nil
+  "Functions that add to the page: each is called with the search text
+(nil when there's none) and returns more settings to show after the
+page's own, in the same plist form as `my/defsetting' (with :id and
+:section).  settings-emacs.el adds Emacs's own options and commands.")
+
+(defvar my/settings-find-functions nil
+  "Functions called with an ID the page doesn't define; the first to
+return a setting wins.  Lets sources make settings on demand (so a
+saved Emacs option is found again at startup).")
+
 (defun my/settings--find (id)
-  (seq-find (lambda (s) (eq (plist-get s :id) id)) my/settings))
+  (or (seq-find (lambda (s) (eq (plist-get s :id) id)) my/settings)
+      (run-hook-with-args-until-success 'my/settings-find-functions id)))
 
 (defun my/settings--get (setting)
   (let ((id (plist-get setting :id))
@@ -127,6 +141,7 @@ show under the heading), :try (a function that opens a playground).")
     ('choice (or (car (rassoc value (my/settings--choices setting))) (format "%s" value)))
     ('directory (abbreviate-file-name (or value "")))
     ('list (if value (string-join value ", ") "none"))
+    ('lisp (let ((print-length 8) (print-level 3)) (prin1-to-string value)))
     ('number (if (floatp value) (format "%.2f" value) (format "%s" value)))
     (_ (format "%s" value))))
 
@@ -150,10 +165,14 @@ show under the heading), :try (a function that opens a playground).")
          (saved (assq-delete-all id (copy-alist (my/settings--saved)))))
     (unless (equal value (plist-get setting :default))
       (setq saved (append saved (list (cons id value)))))
-    (with-temp-file my/settings-file
-      (insert ";; changed settings (SPC t s); only what differs from the defaults\n")
-      (let ((print-length nil) (print-level nil))
-        (pp saved (current-buffer))))))
+    (my/settings--write saved)))
+
+(defun my/settings--write (saved)
+  "Keep SAVED, the whole alist, in `my/settings-file'."
+  (with-temp-file my/settings-file
+    (insert ";; changed settings (SPC t s); only what differs from the defaults\n")
+    (let ((print-length nil) (print-level nil))
+      (pp saved (current-buffer)))))
 
 (defun my/settings-set (id value)
   "Set ID to VALUE now and from now on."
@@ -185,6 +204,8 @@ show under the heading), :try (a function that opens a playground).")
 (defface my/settings-faint '((t)) "Whitespace dots and other quiet marks in previews.")
 (defface my/settings-cursor '((t)) "The cursor drawn inside previews.")
 (defface my/settings-index '((t)) "The section links at the top.")
+(defface my/settings-search '((t)) "The search field.")
+(defface my/settings-match '((t :weight bold)) "Search words in a setting's title.")
 
 (defvar my/settings--preview-cache (make-hash-table :test #'equal)
   "Previews already drawn, by what they show (cleared with the theme).")
@@ -209,6 +230,9 @@ show under the heading), :try (a function that opens a playground).")
       (set-face-attribute 'my/settings-faint nil :foreground (my/tab--mix fg panel 0.22))
       (set-face-attribute 'my/settings-cursor nil :foreground accent :background accent)
       (set-face-attribute 'my/settings-index nil :foreground (my/tab--mix fg bg 0.6) :height 0.9)
+      (set-face-attribute 'my/settings-search nil :background (my/tab--mix fg bg 0.07)
+                          :box (list :line-width '(1 . 7) :color (my/tab--mix fg bg 0.07)))
+      (set-face-attribute 'my/settings-match nil :foreground accent :weight 'semibold)
       (clrhash my/settings--preview-cache))))
 
 (defun my/settings--icon (name fallback &optional face)
@@ -306,11 +330,26 @@ so smaller text before it doesn't throw the column off)."
                                         'face 'my/settings-control)
                             (lambda () (my/settings-edit id)) "Click to change")))))
 
+(defun my/settings--words (&optional text)
+  "The search words in TEXT (the filter by default), lower case."
+  (split-string (downcase (or text my/settings--filter "")) "[ \t]+" t))
+
 (defun my/settings--matches (setting)
+  "Non-nil if every search word is in SETTING's section, title or note."
   (or (null my/settings--filter)
-      (string-match-p (regexp-quote (downcase my/settings--filter))
-                      (downcase (concat (plist-get setting :section) " " (plist-get setting :title)
-                                        " " (my/settings--doc setting))))))
+      (let ((text (downcase (concat (plist-get setting :section) " " (plist-get setting :title)
+                                    " " (my/settings--doc setting) " " (or (plist-get setting :keywords) "")))))
+        (seq-every-p (lambda (w) (string-search w text)) (my/settings--words)))))
+
+(defun my/settings--marked (text)
+  "TEXT with the search words in it picked out."
+  (let ((text (copy-sequence text)) (lower (downcase text)))
+    (dolist (w (my/settings--words))
+      (let ((start 0))
+        (while (setq start (string-search w lower start))
+          (add-face-text-property start (+ start (length w)) 'my/settings-match nil text)
+          (setq start (+ start (length w))))))
+    text))
 
 (defun my/settings--box (text)
   "TEXT (lines) as a tinted panel across the page, indented under a heading."
@@ -373,7 +412,9 @@ so smaller text before it doesn't throw the column off)."
          (window (get-buffer-window (current-buffer)))
          ;; the whole width (margins included), so setting them doesn't feed back
          (width (if window (- (window-total-width window) 2) my/settings-page-width))
-         (shown (seq-filter #'my/settings--matches my/settings)))
+         (shown (append (seq-filter #'my/settings--matches my/settings)
+                        (mapcan (lambda (source) (copy-sequence (ignore-errors (funcall source my/settings--filter))))
+                                my/settings-sources))))
     (setq my/settings--margin (max 0 (/ (- width my/settings-page-width) 2)))
     (setq-local left-margin-width my/settings--margin
                 right-margin-width my/settings--margin)
@@ -381,12 +422,15 @@ so smaller text before it doesn't throw the column off)."
       (set-window-margins window my/settings--margin my/settings--margin))
     (erase-buffer)
     (insert "\n  " (propertize "Settings" 'face '(:height 1.6 :weight light)) "\n")
-    (insert "  " (propertize (if my/settings--filter
-                                 (format "showing \"%s\"   / to change, / then RET to show all" my/settings--filter)
-                               "j/k move · RET change · h/l step · TAB section · t try it · / filter · r reset · q close")
+    (insert "  " (propertize "j/k move · RET change · h/l step · TAB section · t try it · p pin · r reset · q close"
                              'face 'my/settings-doc)
             "\n\n")
+    (insert (my/settings--search-bar) "\n\n")
     (insert (my/settings--index (delete-dups (mapcar (lambda (s) (plist-get s :section)) shown))) "\n")
+    (unless shown
+      (insert "\n\n  " (propertize (format "Nothing matches \"%s\"." my/settings--filter) 'face 'my/settings-title)
+              "\n  " (propertize "Try fewer words, or part of a name (indent, font, lsp, scroll…)." 'face 'my/settings-doc)
+              "\n"))
     (dolist (setting shown)
       (let* ((value (my/settings--get setting))
              (action (eq (plist-get setting :type) 'action))
@@ -399,7 +443,7 @@ so smaller text before it doesn't throw the column off)."
           (insert (my/settings--section-header section)))
         (let ((start (point)))
           (insert "\n" bar " "
-                  (propertize (plist-get setting :title) 'face 'my/settings-title)
+                  (my/settings--marked (propertize (plist-get setting :title) 'face 'my/settings-title))
                   (my/settings--right (my/settings--control setting value))
                   "\n" bar " "
                   (propertize (my/settings--doc setting) 'face 'my/settings-doc)
@@ -470,6 +514,9 @@ so smaller text before it doesn't throw the column off)."
                              value)))
          (my/settings--clamp setting n)))
       ('directory (file-name-as-directory (read-directory-name (format "%s: " title) value nil t)))
+      ('lisp (read-from-minibuffer (format "%s (a Lisp value): " title)
+                                   (let ((print-length nil) (print-level nil)) (prin1-to-string value))
+                                   read-expression-map t))
       ('list (seq-remove #'string-empty-p
                          (mapcar #'string-trim
                                  (split-string (read-string (format "%s (comma separated): " title)
@@ -552,8 +599,69 @@ On a choice: the next or previous choice.  On a switch: on or off."
 (defun my/settings-filter (text)
   "Show only settings matching TEXT (empty shows all)."
   (interactive (list (read-string "Filter settings: " my/settings--filter)))
-  (setq my/settings--filter (unless (string-empty-p (string-trim text)) (string-trim text)))
-  (my/settings--render))
+  (setq my/settings--filter (unless (string-empty-p (string-trim (or text ""))) (string-trim text)))
+  (my/settings--render)
+  ;; results from the top
+  (goto-char (point-min))
+  (my/settings-next)
+  (when-let ((window (get-buffer-window (current-buffer))))
+    (set-window-start window (point-min))))
+
+;;; searching
+;; ---------------------------------------------------------------------
+
+(defun my/settings--search-bar ()
+  "The search field across the top of the page."
+  (let* ((query my/settings--filter)
+         (icon (my/settings--icon "nf-md-magnify" "⌕" 'my/settings-doc))
+         (field (concat " " icon "  "
+                        (if query
+                            (propertize query 'face 'my/settings-title)
+                          (propertize "Search settings, Emacs options and commands" 'face 'my/settings-doc))
+                        (propertize " " 'display `(space :align-to ,(- my/settings-page-width 14)))))
+         (end (concat (if query
+                          (my/settings--button (propertize "× clear" 'face 'my/settings-doc)
+                                               (lambda () (my/settings-filter "")) "Show everything again")
+                        (propertize "/ to search" 'face 'my/settings-faint))
+                      (propertize " " 'display `(space :align-to ,(- my/settings-page-width 2))))))
+    (setq field (my/settings--button field #'my/settings-search "Search (/)"))
+    (add-face-text-property 0 (length field) 'my/settings-search t field)
+    (add-face-text-property 0 (length end) 'my/settings-search t end)
+    (concat "  " field end)))
+
+(defun my/settings-search ()
+  "Search the page as you type: settings, Emacs options and commands.
+RET keeps the results, C-g puts back what was showing."
+  (interactive)
+  (let* ((page (get-buffer "*Settings*"))
+         (before (buffer-local-value 'my/settings--filter page))
+         (timer nil)
+         (update (lambda (text)
+                   (when (buffer-live-p page)
+                     (with-current-buffer page (my/settings-filter text))))))
+    (condition-case nil
+        (let ((text (minibuffer-with-setup-hook
+                        (lambda ()
+                          (add-hook 'after-change-functions
+                                    (lambda (&rest _)
+                                      (let ((text (minibuffer-contents-no-properties)))
+                                        (when timer (cancel-timer timer))
+                                        (setq timer (run-with-idle-timer 0.1 nil update text))))
+                                    nil t))
+                      (read-from-minibuffer "Search settings: " before))))
+          (when timer (cancel-timer timer))
+          (funcall update text))
+      (quit (when timer (cancel-timer timer))
+            (funcall update before)))))
+
+(defun my/settings-pin ()
+  "Pin the Emacs option at point to the page (or unpin it)."
+  (interactive)
+  (let* ((setting (my/settings--here))
+         (pin (plist-get setting :pin)))
+    (unless pin (user-error "Only Emacs options can be pinned (these are on the page already)"))
+    (funcall pin)
+    (my/settings--redraw)))
 
 (defun my/settings-try ()
   "Open the playground of the section point is in."
@@ -709,7 +817,9 @@ On a choice: the next or previous choice.  On a switch: on or off."
     "]" #'my/settings-next-section
     "[" #'my/settings-previous-section
     "t" #'my/settings-try
-    "/" #'my/settings-filter
+    "/" #'my/settings-search
+    "s" #'my/settings-search
+    "p" #'my/settings-pin
     "r" #'my/settings-reset
     "q" #'my/settings-quit
     [down-mouse-1] #'ignore
