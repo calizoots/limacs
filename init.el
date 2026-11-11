@@ -47,6 +47,7 @@
 
 (require 'my-treesit)
 (require 'my-code)
+(require 'my-editing)
 (require 'my-generated)
 (require 'my-hover)
 
@@ -75,6 +76,6 @@
 
 (require 'line-numbers)
 ;; last: it reads every module's defaults, then puts back what you changed
-(require 'settings-page)
+(require 'settings-list)
 
 ;;; init.el ends here

@@ -489,7 +489,15 @@ SKIPPED-P tells whether a path's drive was skipped."
 
 (add-hook 'emacs-startup-hook #'my/session--startup 90)
 (add-hook 'kill-emacs-hook #'my/session-autosave)
-(run-at-time my/session-autosave-seconds my/session-autosave-seconds #'my/session-autosave)
+(defvar my/session--autosave-timer nil)
+
+(defun my/session-restart-autosave ()
+  "(Re)start saving every `my/session-autosave-seconds'."
+  (when my/session--autosave-timer (cancel-timer my/session--autosave-timer))
+  (setq my/session--autosave-timer
+        (run-at-time my/session-autosave-seconds my/session-autosave-seconds #'my/session-autosave)))
+
+(my/session-restart-autosave)
 
 ;;; keys
 ;; ---------------------------------------------------------------------

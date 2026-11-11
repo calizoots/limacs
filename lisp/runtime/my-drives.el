@@ -153,6 +153,110 @@ skipped."
         (push drive skipped)))
     skipped))
 
+;;; choosing drives (Settings)
+;; ---------------------------------------------------------------------
+
+(defvar my/drive--partitions-cache nil "(TIME . PARTITIONS), briefly.")
+
+(defun my/drive--lsblk-line (line)
+  "lsblk's KEY=\"VALUE\" LINE as a plist with keyword keys."
+  (let (plist (start 0))
+    (while (string-match "\\([A-Z-]+\\)=\"\\([^\"]*\\)\"" line start)
+      (setq plist (plist-put plist (intern (concat ":" (downcase (match-string 1 line))))
+                             (match-string 2 line))
+            start (match-end 0)))
+    plist))
+
+(defun my/drive-partitions ()
+  "Partitions on this machine, as plists: :path :size :label :fstype
+:partuuid :disk (the drive's model) :usb :mountpoint :stable (a
+/dev/disk/by-* path that survives replugging)."
+  (if (and my/drive--partitions-cache (< (- (float-time) (car my/drive--partitions-cache)) 3))
+      (cdr my/drive--partitions-cache)
+    (let* ((rows (with-temp-buffer
+                   (when (and (executable-find "lsblk")
+                              (zerop (call-process "lsblk" nil t nil "-P" "-e" "7"
+                                                   "-o" "PATH,SIZE,LABEL,FSTYPE,PARTUUID,TYPE,TRAN,MODEL,MOUNTPOINT,PKNAME")))
+                     (mapcar #'my/drive--lsblk-line (split-string (buffer-string) "\n" t)))))
+           (disks (seq-filter (lambda (r) (equal (plist-get r :type) "disk")) rows))
+           (parts
+            (mapcar
+             (lambda (r)
+               (let ((disk (seq-find (lambda (d) (equal (file-name-nondirectory (plist-get d :path))
+                                                        (plist-get r :pkname)))
+                                     disks)))
+                 (list :path (plist-get r :path)
+                       :size (plist-get r :size)
+                       :label (plist-get r :label)
+                       :fstype (plist-get r :fstype)
+                       :partuuid (plist-get r :partuuid)
+                       :disk (and disk (string-trim (plist-get disk :model)))
+                       :usb (and disk (equal (plist-get disk :tran) "usb"))
+                       :mountpoint (plist-get r :mountpoint)
+                       :stable (cond ((not (string-empty-p (plist-get r :partuuid)))
+                                      (concat "/dev/disk/by-partuuid/" (plist-get r :partuuid)))
+                                     ((not (string-empty-p (plist-get r :label)))
+                                      (concat "/dev/disk/by-label/" (plist-get r :label)))
+                                     (t (plist-get r :path))))))
+             (seq-filter (lambda (r) (equal (plist-get r :type) "part")) rows))))
+      ;; USB drives first: that's what comes and goes
+      (setq parts (append (seq-filter (lambda (p) (plist-get p :usb)) parts)
+                          (seq-remove (lambda (p) (plist-get p :usb)) parts)))
+      (setq my/drive--partitions-cache (cons (float-time) parts))
+      parts)))
+
+(defun my/drive-partition-label (part)
+  "PART in words: sda2 · 931G · CT2000X9SSD9 (USB) · no filesystem (VeraCrypt?)."
+  (let ((fs (plist-get part :fstype)))
+    (string-join
+     (delq nil
+           (list (file-name-nondirectory (plist-get part :path))
+                 (plist-get part :size)
+                 (unless (string-empty-p (plist-get part :label)) (format "“%s”" (plist-get part :label)))
+                 (when (plist-get part :disk)
+                   (concat (plist-get part :disk) (if (plist-get part :usb) " (USB)" "")))
+                 (cond ((string-empty-p fs) "no filesystem (VeraCrypt?)")
+                       ((equal fs "crypto_LUKS") "LUKS")
+                       (t fs))
+                 (unless (string-empty-p (plist-get part :mountpoint))
+                   (concat "at " (plist-get part :mountpoint)))))
+     " · ")))
+
+(defun my/drive-device-choices (current &optional veracrypt)
+  "(LABEL . STABLE-PATH) for every partition, with CURRENT kept even when
+it isn't plugged in.  VERACRYPT puts partitions with no filesystem first."
+  (let* ((parts (my/drive-partitions))
+         (parts (if veracrypt
+                    (append (seq-filter (lambda (p) (string-empty-p (plist-get p :fstype))) parts)
+                            (seq-remove (lambda (p) (string-empty-p (plist-get p :fstype))) parts))
+                  parts))
+         ;; the one in use keeps the path it's saved as (by-label, by-uuid…)
+         (real (and current (file-exists-p current) (file-truename current)))
+         (choices (mapcar (lambda (p) (cons (my/drive-partition-label p)
+                                            (if (equal real (plist-get p :path)) current (plist-get p :stable))))
+                          parts)))
+    (if (or (null current) (rassoc current choices))
+        choices
+      (cons (cons (format "%s (not plugged in)" (file-name-nondirectory current)) current) choices))))
+
+(defun my/drive-named (name)
+  (seq-find (lambda (d) (equal (plist-get d :name) name)) my/drives))
+
+(defun my/drive-set (name key value)
+  "Set KEY of drive NAME to VALUE."
+  (setq my/drives
+        (mapcar (lambda (d) (if (equal (plist-get d :name) name)
+                                (plist-put (copy-sequence d) key value)
+                              d))
+                my/drives)))
+
+(defun my/drive-status (drive)
+  "DRIVE's state in words."
+  (cond ((my/drive-mounted-p drive) (format "open at %s" (abbreviate-file-name (plist-get drive :mount))))
+        ((my/drive-plugged-p drive) (if (eq (plist-get drive :how) 'veracrypt)
+                                        "plugged in, locked" "plugged in, not mounted"))
+        (t "not plugged in")))
+
 (provide 'my-drives)
 
 ;;; my-drives.el ends here

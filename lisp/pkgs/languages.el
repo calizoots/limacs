@@ -15,26 +15,18 @@
   :ensure t)
 
 (use-package typescript-mode
-  :config
-  (add-hook 'tsx-ts-mode-hook (lambda () (setq typescript-indent-level 4)))
-  (add-hook 'typescript-mode-hook (lambda () (setq typescript-indent-level 4)))
   :ensure t)
 
 (use-package zig-mode
   :ensure t)
 
+;; indent widths come from my-editing.el (Settings › Indentation)
 (defun my/web-mode-setup ()
-  (setq web-mode-markup-indent-offset 4)
-  (setq web-mode-css-indent-offset 4)
-  (setq web-mode-code-indent-offset 4)
   (setq web-mode-enable-auto-closing t)
   (setq web-mode-enable-auto-pairing t)
   (setq web-mode-enable-auto-expanding t)
   ;; typing <div> adds </div> straight away (like VS Code), not only on </
-  (setq web-mode-auto-close-style 2)
-  (setq indent-tabs-mode nil)
-  (setq tab-width 4)
-  (setq sgml-basic-offset 4))
+  (setq web-mode-auto-close-style 2))
 
 ;; TAB expands div.box>p*2 style abbreviations in HTML (and indents
 ;; otherwise), in HTML buffers only

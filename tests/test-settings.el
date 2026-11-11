@@ -3,7 +3,7 @@
 ;; the Settings page: defaults, saving, applying, stepping
 
 (require 'tabs)
-(require 'settings-page)
+(require 'settings-list)
 
 (defvar my-test-number 10)
 (defvar my-test-flag nil)
@@ -78,5 +78,67 @@
     (my/settings-filter "volume")
     (should (string-match-p "Volume step" (buffer-string)))
     (should-not (string-match-p "Font size" (buffer-string)))))
+
+(ert-deftest settings/waits-for-a-package-to-load ()
+  (my-test-with-settings
+   (defvar my-test-late nil)
+   (my/defsetting 'test-late :section "Test" :title "Late" :type 'number :var 'my-test-late
+                  :after 'my-test-late-feature :default 1)
+   (my/settings-set 'test-late 7)
+   ;; shows the chosen value already
+   (should (= (my/settings--get (my/settings--find 'test-late)) 7))
+   ;; the package loads and sets its own value; ours wins
+   (setq my-test-late 1)
+   (provide 'my-test-late-feature)
+   (should (= my-test-late 7))))
+
+(ert-deftest settings/short-choices-cycle ()
+  (my-test-with-settings
+   (defvar my-test-style 'a)
+   (my/defsetting 'test-style :section "Test" :title "Style" :type 'choice :var 'my-test-style
+                  :choices '(("A" . a) ("B" . b) ("C" . c)))
+   (should (my/settings--segmented-p (my/settings--find 'test-style)))
+   (my/settings-step 'test-style 1)
+   (should (eq my-test-style 'b))
+   (my/settings-step 'test-style -1)
+   (my/settings-step 'test-style -1)
+   (should (eq my-test-style 'c))))
+
+(ert-deftest settings/sections-show-their-preview ()
+  (my-test-with-settings
+   (my/defsection "Test" :preview (lambda () "PREVIEW-TEXT") :doc "About the test section")
+   (with-temp-buffer
+     (my/settings-mode)
+     (my/settings--render)
+     (should (string-match-p "PREVIEW-TEXT" (buffer-string)))
+     (should (string-match-p "About the test section" (buffer-string)))
+     (should (member "Test" (my/settings--sections-shown)))
+     ;; jumping there lands on its first setting
+     (goto-char (point-min))
+     (my/settings-goto-section "Test")
+     (should (equal (get-text-property (point) 'my/settings-in) "Test")))))
+
+(ert-deftest settings/buttons-run ()
+  (my-test-with-settings
+   (let ((pressed nil))
+     (my/defsetting 'test-button :section "Test" :title "Do it" :type 'action
+                    :label "Go" :action (lambda () (setq pressed t)))
+     (my/settings-run 'test-button)
+     (should pressed)
+     ;; buttons have nothing to save
+     (should-not (assq 'test-button (my/settings--saved))))))
+
+(ert-deftest settings/drive-partitions-read-from-lsblk ()
+  (require 'my-drives)
+  (let ((row (my/drive--lsblk-line "PATH=\"/dev/sda2\" SIZE=\"931G\" LABEL=\"\" FSTYPE=\"\" PARTUUID=\"f2e1\"")))
+    (should (equal (plist-get row :path) "/dev/sda2"))
+    (should (equal (plist-get row :fstype) ""))
+    (should (equal (plist-get row :partuuid) "f2e1")))
+  (let ((my/drives (list (list :name "x" :device "/dev/a" :how 'udisks))))
+    (my/drive-set "x" :device "/dev/b")
+    (should (equal (plist-get (my/drive-named "x") :device) "/dev/b"))
+    ;; a drive that isn't plugged in still shows as a choice
+    (cl-letf (((symbol-function 'my/drive-partitions) (lambda () nil)))
+      (should (rassoc "/dev/b" (my/drive-device-choices "/dev/b"))))))
 
 ;;; test-settings.el ends here

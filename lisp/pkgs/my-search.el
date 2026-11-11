@@ -439,7 +439,14 @@
     ("Theme" "colours colors look dark light" my/load-theme)
     ("Problems" "errors warnings diagnostics lint" my/problems-toggle-panel)
     ("Generated code" "build.rs out_dir codegen generated files" my/generated-pick)
-    ("Settings" "preferences options config font size line numbers" my/settings-open))
+    ("Settings" "preferences options config font indent tabs spaces pairs brackets drives"
+     ,(lambda ()
+        (cons '("Open Settings" my/settings-open)
+              (mapcar (lambda (setting)
+                        (list (format "%s › %s" (plist-get setting :section) (plist-get setting :title))
+                              (let ((id (plist-get setting :id)))
+                                (lambda () (interactive) (my/settings-open id)))))
+                      (bound-and-true-p my/settings))))))
   "Quick entries for Search Everywhere: (NAME ALSO-MATCHES ITEMS-OR-COMMAND).")
 
 (defun my/search--quick-items (items)
