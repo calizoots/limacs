@@ -25,6 +25,7 @@
 (require 'packages)
 (require 'buffers)
 (require 'themes)
+(require 'theme-collection)
 (require 'tabs)
 (require 'modeline)
 (require 'activity-bar)

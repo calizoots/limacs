@@ -76,7 +76,7 @@
 (my/defsetting 'theme
   :section "Appearance" :title "Theme" :type 'choice
   :doc "The colours of everything."
-  :choices (lambda () (and (boundp 'my/themes) my/themes))
+  :choices (lambda () (if (fboundp 'my/themes-all) (my/themes-all) (bound-and-true-p my/themes)))
   :get (lambda () (car custom-enabled-themes))
   :set (lambda (theme) (when theme (my/load-theme theme))))
 

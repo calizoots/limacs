@@ -94,7 +94,9 @@
 (defun my/load-theme (theme)
   "Disable current theme(s) and load a specified new theme from my/themes list."
   (interactive
-   (list (intern (completing-read "theme: " my/themes))))
+   (list (if (fboundp 'my/theme-read)
+             (my/theme-read)
+           (intern (completing-read "theme: " my/themes)))))
   (mapc #'disable-theme custom-enabled-themes)
   (load-theme theme t))
 

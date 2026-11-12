@@ -110,17 +110,32 @@
 
 (defvar my/tab--image-cache (make-hash-table :test #'equal))
 
+(defun my/tab--picture (svg &rest props)
+  "A string that shows as SVG, with PROPS.
+The hidden text is a fingerprint of the picture: with plain \" \" for
+text, the tab bar kept showing the old picture after a theme change
+(checked on screen; its text looked unchanged).  See also
+`my/tab--generation'."
+  (apply #'propertize (format "%x" (sxhash-equal svg)) 'display (my/tab--image svg) props))
+
 (defun my/tab--image (svg)
   (or (gethash svg my/tab--image-cache)
       (puthash svg
                (create-image svg 'svg t :ascent 'center :scale 1 :pointer 'hand)
                my/tab--image-cache)))
 
+(defvar my/tab--generation 0
+  "Goes up with every theme change; part of every tab picture.
+Loading a theme package for the first time (Catppuccin, say) left the
+tabs drawn in the old colours even though their SVG had the new ones;
+a picture Emacs has never seen before is always drawn fresh.")
+
 (defun my/tab--svg (width bg active body)
   "SVG of WIDTH px with background BG, accent bar if ACTIVE, then BODY."
   (let ((h my/tab-height))
     (concat
-     (format "<svg xmlns='http://www.w3.org/2000/svg' width='%d' height='%d'>" width h)
+     (format "<svg xmlns='http://www.w3.org/2000/svg' width='%d' height='%d'><!-- %d -->"
+             width h my/tab--generation)
      (format "<rect width='%d' height='%d' fill='%s'/>" width h bg)
      (if active
          (format "<rect y='%d' width='%d' height='%d' fill='%s'/>"
@@ -247,11 +262,11 @@
                          (- cx 3.5) (+ cy 3.5) (+ cx 3.5) (- cy 3.5)))
                 (t "")))
          (tail (my/tab--svg tail-w bg active mark)))
-    (concat (propertize " " 'display (my/tab--image body))
-            (propertize " " 'display (my/tab--image tail)
-                        'close-tab (or active modified)
-                        'help-echo (if modified "Unsaved changes – click to close tab"
-                                     "Close tab")))))
+    (concat (my/tab--picture body)
+            (my/tab--picture tail
+                             'close-tab (or active modified)
+                             'help-echo (if modified "Unsaved changes – click to close tab"
+                                          "Close tab")))))
 
 (defun my/tab-bar-tab-name-format (tab _i)
   (if (and (display-graphic-p) (image-type-available-p 'svg))
@@ -284,6 +299,7 @@
 (defun my/tab-apply-theme (&rest _)
   "Recompute the tab palette from the current theme."
   (clrhash my/tab--image-cache)
+  (cl-incf my/tab--generation)
   (let* ((bg    (my/tab--face-color 'default :background "#1e1f22"))
          (fg    (my/tab--face-color 'default :foreground "#dfe1e5"))
          (dark  (< (my/tab--luma bg) 0.5))
@@ -568,7 +584,7 @@ Each item is \"--\" (a separator), (LABEL :sub ITEMS) for a submenu,
              (define-key ghostel-semi-char-mode-map (kbd (format "s-M-%d" n))
                (lambda () (interactive) (my/tab-select-pinned n))))))
 
-(global-set-key (kbd "s-M-p") #'my/tab-pin-toggle)
+(global-set-key (kbd "C-s-p") #'my/tab-pin-toggle)
 (with-eval-after-load 'evil
   (evil-define-key 'normal 'global (kbd "<leader>tp") #'my/tab-pin-toggle))
 
