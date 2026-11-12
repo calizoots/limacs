@@ -631,7 +631,8 @@ refresh, ⋯; Problems: its counts, which filter)."
        (set-window-dedicated-p window t)
        (select-window window)))
     ('problems (select-window (my/problems--display buffer)))
-    ('claude (select-window (claude-code-ide--display-buffer-in-side-window buffer)))
+    ('claude (require 'claude-code-ide)
+             (select-window (claude-code-ide--display-buffer-in-side-window buffer)))
     (_ (select-window (display-buffer-in-side-window buffer '((side . bottom) (slot . 1)))))))
 
 (defun my/panel-back (&optional window)
@@ -683,20 +684,27 @@ refresh, ⋯; Problems: its counts, which filter)."
       (tab-bar-close-tab)
       (my/panel--select-tab (buffer-local-value 'my/panel--home buffer)))
      (t (user-error "That isn't a panel")))
-    (let* ((kind (buffer-local-value 'my/panel--kind buffer))
-           (frame (make-frame `((name . ,(capitalize (downcase (my/panel--title kind))))
-                                (my/panel-frame . t)
-                                (tab-bar-lines . 0)
-                                (width . 110) (height . 40)))))
-      (with-selected-frame frame
-        (let ((only (frame-first-window frame)))
-          (set-window-dedicated-p only nil)
-          (set-window-buffer only buffer)
-          (set-window-dedicated-p only t)
-          (set-window-prev-buffers only nil))
-        (my/panel-decorate))
+    (let ((frame (my/panel--make-frame buffer)))
       (select-frame-set-input-focus frame)
       frame)))
+
+(defun my/panel--make-frame (buffer &optional size)
+  "A frame of its own for BUFFER, a panel whose `my/panel--kind' is set.
+SIZE is (WIDTH . HEIGHT) in pixels."
+  (let* ((kind (buffer-local-value 'my/panel--kind buffer))
+         (frame (make-frame `((name . ,(capitalize (downcase (or (my/panel--title kind) "Panel"))))
+                              (my/panel-frame . t)
+                              (tab-bar-lines . 0)
+                              (width . 110) (height . 40)))))
+    (when size (ignore-errors (set-frame-size frame (car size) (cdr size) t)))
+    (with-selected-frame frame
+      (let ((only (frame-first-window frame)))
+        (set-window-dedicated-p only nil)
+        (set-window-buffer only buffer)
+        (set-window-dedicated-p only t)
+        (set-window-prev-buffers only nil))
+      (my/panel-decorate))
+    frame))
 
 (defun my/panel--frame-closed (frame)
   "A panel's frame closed by hand: it's hidden, like ✕."

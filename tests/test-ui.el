@@ -30,7 +30,7 @@
 (ert-deftest ui/claude-is-a-panel-with-a-title-bar ()
   ;; a Claude Code terminal gets the panel title, ⤢ and ✕, and no mode line
   (save-window-excursion
-    (delete-other-windows)
+    (my-test-plain-windows)
     (let* ((buffer (get-buffer-create "*claude-code[proj]*"))
            (window (display-buffer-in-side-window buffer '((side . right)))))
       (unwind-protect
@@ -54,7 +54,7 @@
                (lambda (b) (display-buffer-in-side-window b '((side . right))))))
       (unwind-protect
           (save-window-excursion
-            (delete-other-windows)
+            (my-test-plain-windows)
             (let ((window (display-buffer-in-side-window buffer '((side . right)))))
               (my/panel-to-tab window)
               (should (= (length (funcall tab-bar-tabs-function)) (1+ tabs)))

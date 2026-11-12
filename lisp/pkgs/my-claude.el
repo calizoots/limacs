@@ -13,6 +13,9 @@
 ;;
 ;; The choice is remembered per project (var/claude-projects.eld);
 ;; C-u SPC a a asks again.
+;;
+;; Sessions keep Claude too: loading one starts it again in its project,
+;; carrying on the conversation it was in (a new one if there was none).
 
 (require 'subr-x)
 
@@ -38,9 +41,11 @@
 ;;; the project's root, always
 ;; ---------------------------------------------------------------------
 
+(defvar my/claude--root nil "While set: the folder Claude starts in, whatever the tab.")
+
 (defun my/claude--project-root (fn)
   "The tab's project root when there is one, else what FN finds."
-  (if-let ((root (and (fboundp 'my/project-root) (my/project-root))))
+  (if-let ((root (or my/claude--root (and (fboundp 'my/project-root) (my/project-root)))))
       (file-name-as-directory (expand-file-name root))
     (funcall fn)))
 
@@ -100,7 +105,51 @@ The first time (or with ASK, C-u) it asks how, with one key."
              (default-directory root)
              ;; a prefix would also make it ask for an instance name
              (current-prefix-arg nil))
+        ;; nothing to continue yet: a new one
+        (when (and (eq start 'continue) (not (my/claude--has-conversation-p root)))
+          (setq start 'new))
         (funcall (nth 4 (assq start my/claude-starts)))))))
+
+(declare-function claude-code-ide--buffer-session "claude-code-ide")
+(declare-function claude-code-ide--start-session "claude-code-ide")
+(declare-function claude-code-ide-mcp-session-project-dir "claude-code-ide-mcp")
+(declare-function claude-code-ide-mcp-session-buffer "claude-code-ide-mcp")
+
+;;; sessions
+;; ---------------------------------------------------------------------
+
+(defun my/claude-root-of (buffer)
+  "The folder BUFFER's Claude runs in, if BUFFER is a Claude terminal."
+  (when (and (featurep 'claude-code-ide)
+             (string-prefix-p "*claude-code[" (buffer-name buffer)))
+    (when-let ((session (ignore-errors (claude-code-ide--buffer-session buffer))))
+      (claude-code-ide-mcp-session-project-dir session))))
+
+(defun my/claude--has-conversation-p (root)
+  "Whether Claude has talked in ROOT before (so --continue has one to carry on)."
+  (let ((dir (expand-file-name
+              (replace-regexp-in-string "[^a-zA-Z0-9]" "-" (directory-file-name (expand-file-name root)))
+              "~/.claude/projects/")))
+    (and (file-directory-p dir) (directory-files dir nil "\\.jsonl\\'" t 1))))
+
+(defun my/claude-session-buffer (root)
+  "ROOT's Claude terminal: the running one, or a new one carrying on
+the last conversation there.  Nothing is shown."
+  (require 'claude-code-ide)
+  (let ((root (file-name-as-directory (expand-file-name root))))
+    (or (seq-some (lambda (session)
+                    (let ((buffer (claude-code-ide-mcp-session-buffer session)))
+                      (and (buffer-live-p buffer) buffer)))
+                  (claude-code-ide-mcp--sessions-for-project root))
+        (let ((my/claude--root root)
+              (default-directory root)
+              (current-prefix-arg nil))
+          (save-window-excursion
+            (claude-code-ide--start-session (my/claude--has-conversation-p root)))
+          (seq-some (lambda (session)
+                      (let ((buffer (claude-code-ide-mcp-session-buffer session)))
+                        (and (buffer-live-p buffer) buffer)))
+                    (claude-code-ide-mcp--sessions-for-project root))))))
 
 (defun my/claude-toggle (&optional ask)
   "Hide Claude if it's showing in this tab, else `my/claude-open'."

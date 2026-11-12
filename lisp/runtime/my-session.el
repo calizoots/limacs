@@ -13,8 +13,12 @@
 ;; whose drive you skip are left out.
 ;;
 ;; Buffers are rebuilt from what they showed: files and folders reopen,
-;; terminals start again in the same folder, the music page, Run panel
-;; and Services page come back.
+;; terminals start again in the same folder, the music page, Run panel,
+;; Services, Source Control, Problems, Settings, Welcome and lyrics come
+;; back, and Claude Code starts again in its project carrying on the
+;; conversation it was in (Settings › Sessions).  Panels keep their
+;; place, and ones moved to a tab or a window of their own come back
+;; there.
 ;;
 ;; Beyond the windows, a session keeps "parts": state other modules ask
 ;; it to keep (`my/session-define-part').  Today:
@@ -58,6 +62,14 @@ overwrite the last session with an empty one.")
 
 (defvar my/session-current nil
   "Name of the session loaded last, the default for SPC q s.")
+
+(defvar my/session-restart-claude t
+  "Non-nil: Claude Code that was open starts again (continuing its conversation).")
+
+;; what makes a window a panel is kept with the layout
+(dolist (param '(my-activity-git my-activity-terminal my-run-panel my-containers-panel
+                 my-problems-panel no-delete-other-windows no-other-window))
+  (add-to-list 'window-persistent-parameters (cons param 'writable)))
 
 ;;; parts: more than windows
 ;; ---------------------------------------------------------------------
@@ -151,6 +163,12 @@ overwrite the last session with an empty one.")
 (defvar my/services-buffer)
 (defvar my/services--timer)
 (defvar my/services-interval)
+(defvar my/git--root)
+(defvar my/problems--root)
+(defvar my/problems-buffer)
+(defvar my/splash-buffer)
+(declare-function my/claude-session-buffer "my-claude")
+(declare-function my/claude-root-of "my-claude")
 
 (defun my/session--describe (buffer)
   "How to bring BUFFER back, as a list (KIND ARG), or nil if we can't."
@@ -165,6 +183,14 @@ overwrite the last session with an empty one.")
      ((derived-mode-p 'my/services-mode) '(services))
      ((derived-mode-p 'my/containers-mode)
       (list 'containers (and (stringp (bound-and-true-p my/containers--root)) my/containers--root)))
+     ((derived-mode-p 'my/git-mode) (list 'git my/git--root))
+     ((derived-mode-p 'my/problems-mode) (list 'problems (bound-and-true-p my/problems--root)))
+     ((derived-mode-p 'my/splash-mode) '(welcome))
+     ((derived-mode-p 'my/settings-mode) '(settings))
+     ((derived-mode-p 'my/music-lyrics-mode) '(lyrics))
+     ;; before terminals: it runs in one
+     ((and (fboundp 'my/claude-root-of) (my/claude-root-of buffer))
+      (list 'claude (my/claude-root-of buffer)))
      ((derived-mode-p 'ghostel-mode 'vterm-mode 'shell-mode 'eshell-mode)
       (list 'terminal (expand-file-name default-directory)))
      ((equal (buffer-name) "*scratch*") '(scratch))
@@ -174,7 +200,7 @@ overwrite the last session with an empty one.")
 (defun my/session--desc-path (desc)
   "The file or folder DESC needs, if any."
   (pcase desc
-    (`(,(or 'file 'dired 'run 'terminal) ,path) path)
+    (`(,(or 'file 'dired 'run 'terminal 'git 'claude) ,path) path)
     ('(music) (and (boundp 'my/music-directory) my/music-directory))))
 
 (defun my/session--services-buffer ()
@@ -205,6 +231,23 @@ overwrite the last session with an empty one.")
     ('(services) (and (fboundp 'my/services-mode) (my/session--services-buffer)))
     (`(containers ,root) (and (fboundp 'my/containers--buffer) (my/containers--buffer root)))
     (`(terminal ,dir) (and (file-directory-p dir) (my/session--terminal dir)))
+    (`(git ,root) (and (fboundp 'my/git--buffer) (file-directory-p root) (my/git--buffer root)))
+    (`(problems ,root)
+     (and (fboundp 'my/problems-mode)
+          (with-current-buffer (get-buffer-create my/problems-buffer)
+            (unless (derived-mode-p 'my/problems-mode) (my/problems-mode))
+            (setq my/problems--root root default-directory (or root default-directory))
+            (ignore-errors (my/problems--render t))
+            (current-buffer))))
+    ('(welcome) (and (fboundp 'my/splash-buffer) (my/splash-buffer)))
+    ('(settings) (and (fboundp 'my/settings-mode)
+                      (with-current-buffer (get-buffer-create "*Settings*")
+                        (unless (derived-mode-p 'my/settings-mode) (my/settings-mode))
+                        (current-buffer))))
+    ('(lyrics) (and (fboundp 'my/music-lyrics--buffer)
+                    (prog1 (my/music-lyrics--buffer) (ignore-errors (my/music-lyrics--start)))))
+    (`(claude ,root) (and my/session-restart-claude (fboundp 'my/claude-session-buffer)
+                          (file-directory-p root) (my/claude-session-buffer root)))
     ('(scratch) (get-scratch-buffer-create))
     (`(scratch ,name) (get-buffer name))))
 
@@ -239,19 +282,51 @@ overwrite the last session with an empty one.")
           :explicit (alist-get 'explicit-name params)
           :pinned (alist-get 'my/pinned params)
           :project (plist-get project :root)
+          :id (alist-get 'my/tab-id params)
+          ;; a panel moved to this tab: (KIND . HOME-TAB-ID)
+          :panel (and (alist-get 'my/panel-tab params)
+                      (seq-some (lambda (name)
+                                  (when-let* ((buffer (get-buffer name))
+                                              (kind (buffer-local-value 'my/panel--kind buffer)))
+                                    (cons kind (buffer-local-value 'my/panel--home buffer))))
+                                names))
           :windows state
           :buffers (mapcar (lambda (name)
                              (cons name (and (get-buffer name)
                                              (my/session--describe (get-buffer name)))))
                            names))))
 
+(defvar my/panel--kind)
+(defvar my/panel--home)
+
+(defun my/session--panel-frames ()
+  "Panels moved to a window of their own: (:buffer DESC :kind KIND :home ID)."
+  (delq nil
+        (mapcar (lambda (frame)
+                  (when (frame-parameter frame 'my/panel-frame)
+                    (let ((buffer (window-buffer (frame-first-window frame))))
+                      (when-let ((desc (my/session--describe buffer)))
+                        (list :buffer desc
+                              :kind (buffer-local-value 'my/panel--kind buffer)
+                              :home (buffer-local-value 'my/panel--home buffer)
+                              :size (cons (frame-text-width frame) (frame-text-height frame)))))))
+                (frame-list))))
+
+(defun my/session--frame-data ()
+  "The main window's size, or that it was maximized / full screen."
+  (let ((frame (selected-frame)))
+    (list :fullscreen (frame-parameter frame 'fullscreen)
+          :size (cons (frame-text-width frame) (frame-text-height frame)))))
+
 (defun my/session--data ()
   (let ((current (tab-bar--current-tab-index)))
-    (list :version 2
+    (list :version 3
           :saved (float-time)
           :current current
+          :frame (my/session--frame-data)
           :tabs (seq-map-indexed (lambda (tab i) (my/session--tab-data tab (= i current)))
                                  (funcall tab-bar-tabs-function))
+          :panel-frames (my/session--panel-frames)
           :parts (my/session--save-parts))))
 
 (defun my/session--empty-p (data)
@@ -339,10 +414,59 @@ SKIPPED-P tells whether a path's drive was skipped."
     (when (window-live-p (get-buffer-window gone))
       (switch-to-buffer (my/session--fallback-buffer root)))
     (kill-buffer gone)
+    (my/session--draw-pages)
+    (my/session--restore-tab-params tab)
     (when (plist-get tab :explicit)
       (tab-bar-rename-tab (plist-get tab :name)))
     (when (and neotree root (fboundp 'my/neotree-open))
       (save-selected-window (ignore-errors (my/neotree-open))))))
+
+(defun my/session--restore-tab-params (tab)
+  "TAB's id, and the panel it holds if one was moved here."
+  (let ((current (tab-bar--current-tab-find)))
+    (when (plist-get tab :id)
+      (setf (alist-get 'my/tab-id (cdr current)) (plist-get tab :id)))
+    (pcase (plist-get tab :panel)
+      (`(,kind . ,home)
+       (when-let ((window (seq-find (lambda (w) (not (window-parameter w 'window-side)))
+                                    (window-list nil 'nomini))))
+         (with-current-buffer (window-buffer window)
+           (setq my/panel--kind kind my/panel--home home))
+         (setf (alist-get 'my/panel-tab (cdr current)) t))))
+    (tab-bar-tabs-set (funcall tab-bar-tabs-function))))
+
+(defun my/session--restore-frame (frame-data)
+  (when frame-data
+    (if (plist-get frame-data :fullscreen)
+        (set-frame-parameter nil 'fullscreen (plist-get frame-data :fullscreen))
+      (set-frame-parameter nil 'fullscreen nil)
+      (pcase (plist-get frame-data :size)
+        (`(,w . ,h) (ignore-errors (set-frame-size nil w h t)))))))
+
+(declare-function my/panel--make-frame "activity-bar")
+
+(defun my/session--restore-panel-frames (frames skipped-p)
+  "Panels that had a window of their own get it back."
+  (dolist (entry frames)
+    (let* ((desc (plist-get entry :buffer))
+           (path (my/session--desc-path desc))
+           (buffer (and (fboundp 'my/panel--make-frame)
+                        (not (and path (funcall skipped-p path)))
+                        (ignore-errors (my/session--recreate desc)))))
+      (when (buffer-live-p buffer)
+        (with-current-buffer buffer
+          (setq my/panel--kind (plist-get entry :kind)
+                my/panel--home (plist-get entry :home)))
+        (save-selected-window
+          (ignore-errors (my/panel--make-frame buffer (plist-get entry :size))))))))
+
+(defun my/session--draw-pages ()
+  "Pages that draw for their window's width do so, now they have one."
+  (dolist (window (window-list nil 'nomini))
+    (with-current-buffer (window-buffer window)
+      (cond ((derived-mode-p 'my/splash-mode) (ignore-errors (my/splash-show window)))
+            ((derived-mode-p 'my/settings-mode)
+             (with-selected-window window (ignore-errors (my/settings--render))))))))
 
 (defun my/session--needed-paths (data)
   "(PATH . PURPOSE) for everything DATA needs."
@@ -375,6 +499,10 @@ SKIPPED-P tells whether a path's drive was skipped."
            (tab-bar-new-tab-choice t))
       (unless tabs (user-error "Nothing in %s could be opened" name))
       (tab-bar-mode 1)
+      (my/session--restore-frame (plist-get data :frame))
+      ;; windows of their own (panels moved out) go; theirs come back below
+      (dolist (frame (frame-list))
+        (when (frame-parameter frame 'my/panel-frame) (delete-frame frame)))
       ;; start from one plain tab, out of any side panel
       (tab-bar-close-other-tabs)
       (my/session--leave-side-window)
@@ -395,6 +523,7 @@ SKIPPED-P tells whether a path's drive was skipped."
         (tab-bar-tabs-set all))
       (when (fboundp 'my/tab-keep-pinned-right) (my/tab-keep-pinned-right))
       (tab-bar-select-tab (1+ current))
+      (my/session--restore-panel-frames (plist-get data :panel-frames) skipped-p)
       ;; the rest (music, the trees' folders, servers) once the tabs are there
       (let ((my/session--skipped-p skipped-p))
         (my/session--restore-parts data 'after))

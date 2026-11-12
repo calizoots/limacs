@@ -702,6 +702,12 @@
   :default nil
   :var 'my/session-restart-servers)
 
+(my/defsetting 'session-claude
+  :section "Sessions" :title "Start Claude Code that was open" :type 'toggle
+  :doc "It starts again in its project, carrying on the conversation it was in."
+  :default t
+  :var 'my/session-restart-claude)
+
 ;;; drives
 ;; ---------------------------------------------------------------------
 

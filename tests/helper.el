@@ -87,6 +87,19 @@
      (my-test-git ,var "commit" "-qm" "first")
      ,@body))
 
+(defun my-test-plain-windows ()
+  "One ordinary window in one tab: side windows (panels) closed first,
+since a side window can't become the only one.  ERT puts each test's
+starting layout back afterwards, and a window a session restore turned
+into a side panel can come back still marked as one: that mark goes."
+  (when (bound-and-true-p tab-bar-mode) (tab-bar-close-other-tabs))
+  (dolist (window (window-list nil 'nomini))
+    (when (and (window-live-p window) (window-parameter window 'window-side))
+      (unless (ignore-errors (delete-window window) t)
+        (set-window-parameter window 'window-side nil)
+        (set-window-parameter window 'window-slot nil))))
+  (delete-other-windows))
+
 (provide 'helper)
 
 ;;; helper.el ends here

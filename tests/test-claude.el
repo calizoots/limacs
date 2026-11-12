@@ -20,6 +20,7 @@
     (ignore-errors (delete-file my/claude-projects-file))
     (cl-letf (((symbol-function 'my/project-root) (lambda () "/tmp/proj-a"))
               ((symbol-function 'claude-code-ide-mcp--sessions-for-project) (lambda (_) nil))
+              ((symbol-function 'my/claude--has-conversation-p) (lambda (_) t))
               ((symbol-function 'read-multiple-choice)
                (lambda (_prompt choices &rest _) (cl-incf asked) (assq key choices)))
               ((symbol-function 'claude-code-ide-continue)
@@ -36,5 +37,25 @@
       (should (= asked 2))
       (should (eq (car ran) 'new))
       (should (equal (my/claude--remembered) '(("/tmp/proj-a/" . new)))))))
+
+(ert-deftest claude/continue-needs-a-conversation-to-carry-on ()
+  (let* ((my/claude-projects-file (expand-file-name "claude-projects.eld" my-test-sandbox))
+         (ran nil))
+    (cl-letf (((symbol-function 'my/project-root) (lambda () "/tmp/proj-new"))
+              ((symbol-function 'claude-code-ide-mcp--sessions-for-project) (lambda (_) nil))
+              ((symbol-function 'my/claude--has-conversation-p) (lambda (_) nil))
+              ((symbol-function 'my/claude--remembered) (lambda () '(("/tmp/proj-new/" . continue))))
+              ((symbol-function 'claude-code-ide-continue) (lambda () (setq ran 'continue)))
+              ((symbol-function 'claude-code-ide) (lambda () (setq ran 'new))))
+      (my/claude-open)
+      (should (eq ran 'new)))))
+
+(ert-deftest claude/conversations-are-found-by-folder ()
+  (let ((home (file-name-as-directory (expand-file-name "home" my-test-sandbox))))
+    (make-directory (expand-file-name ".claude/projects/-work-my-app/" home) t)
+    (with-temp-file (expand-file-name ".claude/projects/-work-my-app/x.jsonl" home))
+    (let ((process-environment (cons (concat "HOME=" home) process-environment)))
+      (should (my/claude--has-conversation-p "/work/my.app/"))
+      (should-not (my/claude--has-conversation-p "/work/other/")))))
 
 ;;; test-claude.el ends here
