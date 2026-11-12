@@ -10,7 +10,7 @@
 ;; its key.
 ;;
 ;;   top:     File tree · Search · Git (changed files) · Run · Containers
-;;            · Terminal
+;;            · Terminal · Claude Code
 ;;   bottom:  Music · Menu (everything, same as clicking NORMAL)
 ;;
 ;; The tree and the Git view share the spot beside the bar, like VS
@@ -34,6 +34,11 @@
 (declare-function nerd-icons-mdicon "nerd-icons")
 (declare-function neo-global--window-exists-p "neotree")
 (declare-function evil-define-key "evil-core")
+(declare-function claude-code-ide "claude-code-ide")
+(declare-function claude-code-ide-toggle "claude-code-ide")
+(declare-function claude-code-ide-mcp--sessions-for-project "claude-code-ide-mcp")
+(declare-function claude-code-ide--get-working-directory "claude-code-ide")
+(declare-function claude-code-ide--display-buffer-in-side-window "claude-code-ide")
 
 (defvar neo-window-width)
 (defvar neo-display-action)
@@ -182,6 +187,25 @@ so nothing opens by splitting the tree."
       (set-window-parameter window 'my-activity-terminal t)
       (select-window window))))
 
+;; Claude Code, on the right
+
+(defun my/claude-buffer-p (buffer)
+  "Whether BUFFER is a Claude Code session's terminal."
+  (string-prefix-p "*claude-code[" (buffer-name buffer)))
+
+(defun my/activity-claude-p ()
+  (seq-filter (lambda (w) (my/claude-buffer-p (window-buffer w))) (window-list nil 'nomini)))
+
+(defun my/activity-claude ()
+  "Show or hide Claude Code (starting it in the project if it isn't running)."
+  (interactive)
+  (require 'claude-code-ide)
+  (if-let ((windows (my/activity-claude-p)))
+      (mapc #'delete-window windows)
+    (if (claude-code-ide-mcp--sessions-for-project (claude-code-ide--get-working-directory))
+        (claude-code-ide-toggle)
+      (claude-code-ide))))
+
 ;; the rest are the panels that already exist
 
 (defun my/activity-run-p ()
@@ -206,6 +230,7 @@ so nothing opens by splitting the tree."
     (containers "Containers"        "SPC d d"   (md "nf-md-docker")           my/containers-panel-toggle my/activity-containers-p)
     (problems   "Problems"          "SPC x w"   (cod "nf-cod-warning")        my/activity-problems   my/activity-problems-p)
     (terminal   "Terminal"          "SPC v t"   (cod "nf-cod-terminal")       my/activity-terminal   my/activity-terminal-p)
+    (claude     "Claude Code"       "SPC a a"   (cod "nf-cod-sparkle")        my/activity-claude     my/activity-claude-p)
     bottom
     (music      "Music"             "SPC m m"   (cod "nf-cod-music")          my/music               my/activity-music-p)
     (menu       "Menu"              nil         (cod "nf-cod-settings_gear")  my/activity-menu       nil))
@@ -392,7 +417,7 @@ so nothing opens by splitting the tree."
 
 ;;; panels: one look for every box
 ;; ---------------------------------------------------------------------
-;; Explorer, Source Control, Run, Terminal, Containers and Problems all
+;; Explorer, Source Control, Run, Terminal, Containers, Problems and Claude all
 ;; get the same title bar (small caps, buttons on the right) and no mode
 ;; line of their own; only code windows keep a status bar.  The title
 ;; bar's buttons move a panel into a tab of its own and back again.
@@ -422,12 +447,13 @@ so nothing opens by splitting the tree."
             ((window-parameter window 'my-run-panel) 'run)
             ((window-parameter window 'my-containers-panel) 'containers)
             ((window-parameter window 'my-problems-panel) 'problems)
+            ((my/claude-buffer-p buffer) 'claude)
             ((derived-mode-p 'flycheck-error-list-mode) 'problems)))))
 
 (defun my/panel--title (kind)
   (pcase kind
     ('explorer "EXPLORER") ('git "SOURCE CONTROL") ('terminal "TERMINAL")
-    ('run "RUN") ('containers "CONTAINERS") ('problems "PROBLEMS")))
+    ('run "RUN") ('containers "CONTAINERS") ('problems "PROBLEMS") ('claude "CLAUDE CODE")))
 
 (defun my/panel--hints (buffer)
   "BUFFER's own key hints (its header line, minus its title), if it has some."
@@ -456,7 +482,7 @@ so nothing opens by splitting the tree."
                              map))))
 
 (defun my/panel--header (window kind)
-  (let ((hints (unless (eq kind 'terminal) (my/panel--hints (window-buffer window)))))
+  (let ((hints (unless (memq kind '(terminal claude)) (my/panel--hints (window-buffer window)))))
     `(" " ,(propertize (my/panel--title kind) 'face 'my/panel-title)
       ,(if (and hints (not (string-empty-p hints)))
            ;; trimmed so the buttons always fit
@@ -588,6 +614,7 @@ refresh, ⋯; Problems: its counts, which filter)."
        (set-window-dedicated-p window t)
        (select-window window)))
     ('problems (select-window (my/problems--display buffer)))
+    ('claude (select-window (claude-code-ide--display-buffer-in-side-window buffer)))
     (_ (select-window (display-buffer-in-side-window buffer '((side . bottom) (slot . 1)))))))
 
 (defun my/panel-back (&optional window)
@@ -612,7 +639,7 @@ refresh, ⋯; Problems: its counts, which filter)."
   (interactive)
   (cond ((my/panel-kind (selected-window)) (my/panel-to-tab))
         ((buffer-local-value 'my/panel--kind (current-buffer)) (my/panel-back))
-        (t (user-error "Not in a panel (Run, Terminal, Containers, Git, Problems)"))))
+        (t (user-error "Not in a panel (Run, Terminal, Containers, Git, Problems, Claude)"))))
 
 
 ;;; keeping it in every tab

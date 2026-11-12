@@ -27,6 +27,25 @@
       (set-window-parameter tree 'my-activity-git nil)
       (kill-buffer "code.rs"))))
 
+(ert-deftest ui/claude-is-a-panel-with-a-title-bar ()
+  ;; a Claude Code terminal gets the panel title, ⤢ and ✕, and no mode line
+  (save-window-excursion
+    (delete-other-windows)
+    (let* ((buffer (get-buffer-create "*claude-code[proj]*"))
+           (window (display-buffer-in-side-window buffer '((side . right)))))
+      (unwind-protect
+          (progn
+            (should (eq (my/panel-kind window) 'claude))
+            (should (memq window (my/activity-claude-p)))
+            (my/panel-decorate)
+            (should (eq (window-parameter window 'mode-line-format) 'none))
+            (let ((header (apply #'concat (seq-filter #'stringp (window-parameter window 'header-line-format)))))
+              (should (string-match-p "CLAUDE CODE" header))
+              (should (seq-some (lambda (i) (equal (get-text-property i 'help-echo header) "Close"))
+                                (number-sequence 0 (1- (length header)))))))
+        (kill-buffer buffer)))
+    (should-not (my/activity-claude-p))))
+
 (ert-deftest ui/closing-one-of-two-code-windows-still-closes ()
   (save-window-excursion
     (delete-other-windows)

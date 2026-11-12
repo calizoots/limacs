@@ -12,7 +12,9 @@
 
 (with-eval-after-load 'evil
   (evil-define-key 'normal 'global
-    (kbd "<leader>ac") #'claude-code-ide-menu))
+    (kbd "<leader>ac") #'claude-code-ide-menu
+    ;; show / hide it like the other panels (the sparkle on the bar)
+    (kbd "<leader>aa") #'my/activity-claude))
 
 (provide 'my-claude)
 
