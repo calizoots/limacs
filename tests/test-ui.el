@@ -46,6 +46,36 @@
         (kill-buffer buffer)))
     (should-not (my/activity-claude-p))))
 
+(ert-deftest ui/claude-goes-to-its-own-tab-and-comes-back ()
+  ;; in its own tab it offers ⤡, and ⤡ docks it back on the right
+  (let ((buffer (get-buffer-create "*claude-code[proj]*"))
+        (tabs (length (funcall tab-bar-tabs-function))))
+    (cl-letf (((symbol-function 'claude-code-ide--display-buffer-in-side-window)
+               (lambda (b) (display-buffer-in-side-window b '((side . right))))))
+      (unwind-protect
+          (save-window-excursion
+            (delete-other-windows)
+            (let ((window (display-buffer-in-side-window buffer '((side . right)))))
+              (my/panel-to-tab window)
+              (should (= (length (funcall tab-bar-tabs-function)) (1+ tabs)))
+              (let ((here (get-buffer-window buffer)))
+                (should-not (my/panel-kind here))           ; not a side panel in there
+                (should (my/panel--moved-p here))
+                (my/panel-decorate)
+                (should (seq-some (lambda (part)
+                                    (and (stringp part)
+                                         (string-match-p "Dock back"
+                                                         (or (get-text-property (1- (length part)) 'help-echo part)
+                                                             (get-text-property 1 'help-echo part) ""))))
+                                  (window-parameter here 'header-line-format)))
+                (my/panel-back here))
+              (should (= (length (funcall tab-bar-tabs-function)) tabs))
+              (let ((back (get-buffer-window buffer)))
+                (should (window-parameter back 'window-side))
+                (should (eq (my/panel-kind back) 'claude))
+                (should-not (buffer-local-value 'my/panel--kind buffer)))))
+        (kill-buffer buffer)))))
+
 (ert-deftest ui/closing-one-of-two-code-windows-still-closes ()
   (save-window-excursion
     (delete-other-windows)

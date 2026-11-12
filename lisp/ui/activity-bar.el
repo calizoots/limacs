@@ -23,6 +23,8 @@
 ;;   SPC g s  the Git view (changed files)
 ;;   SPC t m  move the panel you're in to its own tab, and back again
 ;;            (also the ⤢ / ⤡ buttons on a panel's title bar)
+;;   SPC t M  move it to a frame (window) of its own, and back again
+;;            (the ⧉ button)
 
 (require 'cl-lib)
 (require 'seq)
@@ -436,11 +438,17 @@ so nothing opens by splitting the tree."
     (set-face-attribute 'header-line nil :background bg :foreground fg
                         :box nil :underline nil :overline nil :inherit nil)))
 
+(defvar-local my/panel--kind nil "The panel this buffer was, while it has a tab or frame of its own.")
+(defvar-local my/panel--home nil "Id of the tab it came from.")
+(defvar-local my/panel--home-frame nil "The frame it came from.")
+
 (defun my/panel-kind (window)
   "What kind of panel WINDOW is, or nil for an ordinary window."
   (let ((buffer (window-buffer window)))
     (with-current-buffer buffer
       (cond ((window-parameter window 'my-activity-bar) nil)
+            ;; moved to a tab or frame of its own: there it's the whole view
+            ((and my/panel--kind (not (window-parameter window 'window-side))) nil)
             ((derived-mode-p 'neotree-mode) 'explorer)
             ((window-parameter window 'my-activity-git) 'git)
             ((window-parameter window 'my-activity-terminal) 'terminal)
@@ -494,8 +502,12 @@ so nothing opens by splitting the tree."
          "")
       ,@(my/panel--right
          (concat (my/panel--extra-buttons kind)
-                 (my/panel--button (my/panel--icon "nf-cod-link_external" "⤢")
-                                   "Move to its own tab  (SPC t m)" #'my/panel-to-tab)
+                 (unless (eq kind 'explorer)
+                   (concat
+                    (my/panel--button (my/panel--icon "nf-cod-multiple_windows" "⧉")
+                                      "Move to a window of its own  (SPC t M)" #'my/panel-to-frame)
+                    (my/panel--button (my/panel--icon "nf-cod-link_external" "⤢")
+                                      "Move to its own tab  (SPC t m)" #'my/panel-to-tab)))
                  (my/panel--button (my/panel--icon "nf-cod-close" "✕") "Close" #'my/panel-close))))))
 
 (defun my/panel--extra-buttons (kind)
@@ -514,14 +526,27 @@ refresh, ⋯; Problems: its counts, which filter)."
         buttons))
 
 (defun my/panel--tab-header (window)
+  "The title bar of a panel moved to a tab or a frame of its own."
   `(" " ,(propertize (or (my/panel--title (buffer-local-value 'my/panel--kind (window-buffer window))) "")
                      'face 'my/panel-title)
     ,@(my/panel--right
-       (my/panel--button (my/panel--icon "nf-cod-layout_panel" "⤡")
-                         "Dock back into the tab it came from  (SPC t m)" #'my/panel-back))))
+       (concat
+        (unless (my/panel--frame-p (window-frame window))
+          (my/panel--button (my/panel--icon "nf-cod-multiple_windows" "⧉")
+                            "Move to a window of its own  (SPC t M)" #'my/panel-to-frame))
+        (my/panel--button (my/panel--icon "nf-cod-layout_panel" "⤡")
+                          "Dock back into the tab it came from  (SPC t m)" #'my/panel-back)))))
 
-(defvar-local my/panel--kind nil "The panel this buffer was, while it has a tab of its own.")
-(defvar-local my/panel--home nil "Id of the tab it came from.")
+(defun my/panel--frame-p (frame)
+  "Whether FRAME is a panel's own frame."
+  (frame-parameter frame 'my/panel-frame))
+
+(defun my/panel--moved-p (window)
+  "Whether WINDOW shows a panel moved to a tab or a frame of its own."
+  (and (buffer-local-value 'my/panel--kind (window-buffer window))
+       (not (window-parameter window 'window-side))
+       (or (my/panel--frame-p (window-frame window))
+           (alist-get 'my/panel-tab (cdr (tab-bar--current-tab nil (window-frame window)))))))
 
 (defun my/panel-decorate ()
   "Give every panel in the selected frame its title bar and no mode line."
@@ -534,8 +559,8 @@ refresh, ⋯; Problems: its counts, which filter)."
         (with-current-buffer (window-buffer window)
           (when (bound-and-true-p display-line-numbers-mode)
             (display-line-numbers-mode -1))))
-       ((and (buffer-local-value 'my/panel--kind (window-buffer window))
-             (alist-get 'my/panel-tab (cdr (tab-bar--current-tab))))
+       ((my/panel--moved-p window)
+        (set-window-parameter window 'mode-line-format 'none)
         (set-window-parameter window 'header-line-format (my/panel--tab-header window)))
        ((window-parameter window 'header-line-format)
         ;; it was a panel and isn't any more
@@ -620,19 +645,82 @@ refresh, ⋯; Problems: its counts, which filter)."
 (defun my/panel-back (&optional window)
   "Put the panel shown in this tab back where it came from, and close the tab."
   (interactive)
-  (let* ((buffer (window-buffer (or window (selected-window))))
+  (let* ((window (or window (selected-window)))
+         (buffer (window-buffer window))
          (kind (or (buffer-local-value 'my/panel--kind buffer)
-                   (user-error "This tab isn't a moved panel")))
+                   (user-error "This isn't a moved panel")))
          (home (buffer-local-value 'my/panel--home buffer))
-         (index (seq-position (funcall tab-bar-tabs-function) home
-                              (lambda (tab id) (equal (alist-get 'my/tab-id (cdr tab)) id)))))
-    (with-current-buffer buffer (setq my/panel--kind nil my/panel--home nil))
-    (tab-bar-close-tab)
-    (when index
-      (tab-bar-select-tab (1+ (seq-position (funcall tab-bar-tabs-function) home
-                                            (lambda (tab id) (equal (alist-get 'my/tab-id (cdr tab)) id))))))
+         (home-frame (buffer-local-value 'my/panel--home-frame buffer)))
+    (my/panel--forget buffer)
+    (if (my/panel--frame-p (window-frame window))
+        (let ((frame (window-frame window)))
+          (when (frame-live-p home-frame) (select-frame-set-input-focus home-frame))
+          (delete-frame frame))
+      (tab-bar-close-tab))
+    (my/panel--select-tab home)
     (my/panel--show kind buffer)
     (my/panel-decorate)))
+
+(defun my/panel--select-tab (id)
+  "Select the tab with id ID in the selected frame, if it's still there."
+  (when-let ((index (seq-position (funcall tab-bar-tabs-function) id
+                                  (lambda (tab id) (equal (alist-get 'my/tab-id (cdr tab)) id)))))
+    (tab-bar-select-tab (1+ index))))
+
+(defun my/panel--forget (buffer)
+  (with-current-buffer buffer
+    (setq my/panel--kind nil my/panel--home nil my/panel--home-frame nil)))
+
+(defun my/panel-to-frame (&optional window)
+  "Move the panel in WINDOW (or its own tab) into a frame of its own.
+⤡ on its title bar docks it back; closing the frame just hides it."
+  (interactive)
+  (let* ((window (or window (selected-window)))
+         (buffer (window-buffer window))
+         (kind (my/panel-kind window)))
+    (cond
+     ((eq kind 'explorer) (user-error "The explorer stays beside the bar"))
+     (kind                              ; a panel in its tab
+      (with-current-buffer buffer
+        (setq my/panel--kind kind
+              my/panel--home (my/panel--tab-id)
+              my/panel--home-frame (selected-frame)))
+      (delete-window window))
+     ((my/panel--moved-p window)        ; already in a tab of its own
+      (with-current-buffer buffer (setq my/panel--home-frame (selected-frame)))
+      (tab-bar-close-tab)
+      (my/panel--select-tab (buffer-local-value 'my/panel--home buffer)))
+     (t (user-error "That isn't a panel")))
+    (let* ((kind (buffer-local-value 'my/panel--kind buffer))
+           (frame (make-frame `((name . ,(capitalize (downcase (my/panel--title kind))))
+                                (my/panel-frame . t)
+                                (tab-bar-lines . 0)
+                                (width . 110) (height . 40)))))
+      (with-selected-frame frame
+        (let ((only (frame-first-window frame)))
+          (set-window-dedicated-p only nil)
+          (set-window-buffer only buffer)
+          (set-window-dedicated-p only t)
+          (set-window-prev-buffers only nil))
+        (my/panel-decorate))
+      (select-frame-set-input-focus frame)
+      frame)))
+
+(defun my/panel--frame-closed (frame)
+  "A panel's frame closed by hand: it's hidden, like ✕."
+  (when (my/panel--frame-p frame)
+    (dolist (window (window-list frame 'nomini))
+      (when (buffer-live-p (window-buffer window))
+        (my/panel--forget (window-buffer window))))))
+
+(add-hook 'delete-frame-functions #'my/panel--frame-closed)
+
+(defun my/panel-toggle-frame ()
+  "In a panel: give it a frame of its own.  In a panel's frame: dock it back."
+  (interactive)
+  (if (my/panel--frame-p (selected-frame))
+      (my/panel-back)
+    (my/panel-to-frame)))
 
 (defun my/panel-toggle-tab ()
   "In a panel: give it its own tab.  In a moved panel's tab: send it back."
@@ -671,6 +759,7 @@ refresh, ⋯; Problems: its counts, which filter)."
 
 (defun my/activity--normal-frame-p (&optional frame)
   (and (not (frame-parameter frame 'parent-frame))
+       (not (my/panel--frame-p frame))
        (not (eq (frame-parameter frame 'minibuffer) 'only))
        (display-graphic-p frame)))
 
@@ -707,9 +796,10 @@ refresh, ⋯; Problems: its counts, which filter)."
                          (my/activity-ensure)))))
 
 (defun my/activity--changed ()
-  (when (my/activity--normal-frame-p)
-    (my/panel-decorate)
-    (my/activity--soon)))
+  (cond ((my/activity--normal-frame-p)
+         (my/panel-decorate)
+         (my/activity--soon))
+        ((my/panel--frame-p nil) (my/panel-decorate))))
 
 ;; the bar is rebuilt after a session restores its tabs
 (with-eval-after-load 'my-session
@@ -733,12 +823,14 @@ refresh, ⋯; Problems: its counts, which filter)."
   (evil-define-key 'normal 'global
     (kbd "<leader>ta") #'my/activity-bar-mode
     (kbd "<leader>gs") #'my/activity-git
-    (kbd "<leader>tm") #'my/panel-toggle-tab))
+    (kbd "<leader>tm") #'my/panel-toggle-tab
+    (kbd "<leader>tM") #'my/panel-toggle-frame))
 
 (with-eval-after-load 'which-key
   (which-key-add-key-based-replacements "SPC t a" "activity bar")
   (which-key-add-key-based-replacements "SPC g s" "git: changed files")
-  (which-key-add-key-based-replacements "SPC t m" "panel ⇄ its own tab"))
+  (which-key-add-key-based-replacements "SPC t m" "panel ⇄ its own tab")
+  (which-key-add-key-based-replacements "SPC t M" "panel ⇄ its own window"))
 
 (provide 'activity-bar)
 
