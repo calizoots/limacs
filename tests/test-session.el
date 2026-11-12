@@ -103,4 +103,62 @@
           (my-test-plain-windows)
           (when (get-file-buffer file) (kill-buffer (get-file-buffer file))))))))
 
+(ert-deftest session/files-off-screen-come-back-quietly-where-you-were ()
+  (my-test-with-dir dir
+    (let* ((shown (my-test-write dir "shown.txt" "one\n"))
+           (hidden (my-test-write dir "hidden.txt" "line one\nline two\nline three\n"))
+           (started nil))
+      (unwind-protect
+          (save-window-excursion
+            (my-test-plain-windows)
+            (find-file shown)
+            (with-current-buffer (find-file-noselect hidden) (goto-char 12))
+            ;; only the one off screen is kept, with where you were
+            (let ((saved (my/session--files-save)))
+              (should (equal (assoc hidden saved) (cons hidden 12)))
+              (should-not (assoc shown saved))
+              (kill-buffer (get-file-buffer hidden))
+              ;; it opens again when Emacs is idle; its server waits
+              (cl-letf (((symbol-function 'run-with-idle-timer) (lambda (&rest _) 'timer))
+                        ((symbol-function 'lsp) (lambda () (setq started (current-buffer)))))
+                (advice-add 'lsp :around #'my/session--quiet-lsp)
+                (unwind-protect
+                    (progn
+                      (my/session--files-restore saved)
+                      (should-not (get-file-buffer hidden))   ; not yet
+                      (let ((text-mode-hook (list (lambda () (lsp)))))
+                        (my/session--open-some))
+                      (let ((buffer (get-file-buffer hidden)))
+                        (should buffer)
+                        (should (= (with-current-buffer buffer (point)) 12))
+                        (should-not started)
+                        (should (buffer-local-value 'my/session--lsp-later buffer))
+                        ;; shown: now it starts
+                        (switch-to-buffer buffer)
+                        (my/session--lsp-when-shown nil)
+                        (should (eq started buffer))))
+                  (advice-remove 'lsp #'my/session--quiet-lsp)))))
+        (dolist (file (list shown hidden))
+          (when (get-file-buffer file) (kill-buffer (get-file-buffer file))))))))
+
+(ert-deftest session/autosave-writes-only-what-changed ()
+  (let* ((my/session-directory (file-name-as-directory (expand-file-name "autosave" my-test-sandbox)))
+         (my/session--active t)
+         (my/session--rotated t)
+         (my/session--last-written nil)
+         (writes 0)
+         (data '(:tabs ((:project "/x/")) :saved 1)))
+    (cl-letf (((symbol-function 'my/session--data) (lambda () (copy-tree data)))
+              ((symbol-function 'my/session--write)
+               (lambda (name d) (cl-incf writes)
+                 (make-directory my/session-directory t)
+                 (with-temp-file (my/session--file name) (prin1 d (current-buffer))))))
+      (my/session-autosave)
+      (setq data (plist-put data :saved 2))     ; only the time moved
+      (my/session-autosave)
+      (should (= writes 1))
+      (setq data (plist-put data :tabs '((:project "/y/"))))
+      (my/session-autosave)
+      (should (= writes 2)))))
+
 ;;; test-session.el ends here

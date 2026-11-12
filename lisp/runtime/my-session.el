@@ -29,6 +29,9 @@
 ;;   scratch    the text of scratch buffers (buffers.el)
 ;;   servers    which servers were running, started again if you like
 ;;              (my-run.el; Settings › Sessions)
+;;   files      files open but not on screen, and where you were in
+;;              them: they open again in idle moments, a few at a time,
+;;              and their language server starts when you first show one
 ;;
 ;; Keys (normal state)
 ;; ---------------------------------------------------------------------
@@ -337,16 +340,25 @@ overwrite the last session with an empty one.")
          (seq-every-p (lambda (entry) (member (cdr entry) '(nil (scratch))))
                       (plist-get (car tabs) :buffers)))))
 
+(defvar my/session--last-written nil
+  "What autosave wrote last, without its time: the same isn't written twice.")
+
 (defun my/session-autosave ()
-  "Save the session as \"last\" (the one before is kept as \"previous\")."
+  "Save the session as \"last\" (the one before is kept as \"previous\").
+Nothing is written when nothing changed since the last time."
   (when my/session--active
     (let ((data (ignore-errors (my/session--data))))
       (when (and data (not (my/session--empty-p data)))
-        (unless my/session--rotated
-          (setq my/session--rotated t)
-          (when (file-exists-p (my/session--file "last"))
-            (copy-file (my/session--file "last") (my/session--file "previous") t)))
-        (my/session--write "last" data)))))
+        (let ((same (let ((print-length nil) (print-level nil))
+                      (prin1-to-string (plist-put (copy-sequence data) :saved nil)))))
+          (unless (and (equal same my/session--last-written)
+                       (file-exists-p (my/session--file "last")))
+            (unless my/session--rotated
+              (setq my/session--rotated t)
+              (when (file-exists-p (my/session--file "last"))
+                (copy-file (my/session--file "last") (my/session--file "previous") t)))
+            (my/session--write "last" data)
+            (setq my/session--last-written same)))))))
 
 (defun my/session-save (name)
   "Save every tab as session NAME."
@@ -670,6 +682,90 @@ SKIPPED-P tells whether a path's drive was skipped."
   (dolist (command '(my/session-pick my/session-pick-popup my/session-load
                      my/session-delete my/session-save))
     (add-to-list 'vertico-multiform-commands (list command 'posframe))))
+
+;;; files open off screen
+;; ---------------------------------------------------------------------
+
+(defvar my/session-hidden-files-max 40
+  "At most this many files open but not on screen are kept.")
+
+(defvar my/session--opening nil "Files still to open again: (FILE . POINT).")
+(defvar my/session--opening-timer nil)
+(defvar my/session--opening-quietly nil "Non-nil while a file opens quietly.")
+(defvar-local my/session--lsp-later nil
+  "Non-nil: this buffer opened quietly; its language server starts when it's shown.")
+
+(defun my/session--shown-files ()
+  "Files some tab shows in a window."
+  (let (files)
+    (dolist (tab (funcall tab-bar-tabs-function))
+      (let ((state (if (eq (car tab) 'current-tab)
+                       (window-state-get (frame-root-window) 'writable)
+                     (alist-get 'ws (cdr tab)))))
+        (dolist (entry (my/session--buffer-entries state))
+          (when-let ((buffer (get-buffer (cadr entry))))
+            (when (buffer-file-name buffer) (push (buffer-file-name buffer) files))))))
+    files))
+
+(defun my/session--files-save ()
+  (let ((shown (my/session--shown-files))
+        (files '()))
+    (dolist (buffer (buffer-list))
+      (let ((file (buffer-file-name buffer)))
+        (when (and file (not (member file shown)) (not (file-remote-p file))
+                   (< (length files) my/session-hidden-files-max))
+          (push (cons file (with-current-buffer buffer (point))) files))))
+    (nreverse files)))
+
+(defun my/session--quiet-lsp (fn &rest args)
+  "While files open quietly, `lsp' waits until the buffer is shown."
+  (if my/session--opening-quietly
+      (setq my/session--lsp-later t)
+    (apply fn args)))
+
+(defun my/session--lsp-when-shown (frame)
+  "Start the language server of buffers that opened quietly, once shown."
+  (dolist (window (window-list frame 'nomini))
+    (let ((buffer (window-buffer window)))
+      (when (buffer-local-value 'my/session--lsp-later buffer)
+        (with-current-buffer buffer
+          (setq my/session--lsp-later nil)
+          (when (fboundp 'lsp) (ignore-errors (lsp))))))))
+
+(add-hook 'window-buffer-change-functions #'my/session--lsp-when-shown)
+(with-eval-after-load 'lsp-mode
+  (advice-add 'lsp :around #'my/session--quiet-lsp))
+
+(defun my/session--open-some ()
+  "Open the next few files waiting to come back."
+  (let ((n 0))
+    (while (and my/session--opening (< n 4))
+      (pcase-let ((`(,file . ,point) (pop my/session--opening)))
+        ;; (a drive that wasn't plugged in: not readable, left out)
+        (when (and (file-readable-p file) (not (get-file-buffer file)))
+          (cl-incf n)
+          (let ((my/session--opening-quietly t)
+                (inhibit-message t))
+            (when-let ((buffer (ignore-errors (find-file-noselect file t))))
+              (with-current-buffer buffer
+                (goto-char (min (max point 1) (point-max))))))))))
+  (setq my/session--opening-timer nil)
+  ;; more: carry on while Emacs stays idle (an idle timer fires once per pause)
+  (when my/session--opening
+    (my/session--open-later (time-add (or (current-idle-time) 0) 0.1))))
+
+(defun my/session--open-later (idle)
+  (setq my/session--opening-timer (run-with-idle-timer idle nil #'my/session--open-some)))
+
+(defun my/session--files-restore (files)
+  (when my/session--opening-timer (cancel-timer my/session--opening-timer))
+  (setq my/session--opening files
+        my/session--opening-timer nil)
+  (when files (my/session--open-later 0.5)))
+
+(my/session-define-part 'files
+  :save #'my/session--files-save
+  :restore #'my/session--files-restore)
 
 ;;; startup and autosave
 ;; ---------------------------------------------------------------------
