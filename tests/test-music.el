@@ -48,4 +48,66 @@
     (should-not (my/music--output-arg))
     (should (equal (my/music--output-label) "System default"))))
 
+;;; sessions: what was playing comes back
+;; ---------------------------------------------------------------------
+;; real mpv with no sound (--ao=null) on a generated tone in the sandbox
+
+(defun my-test-music-wait (seconds &optional until)
+  (let ((end (+ (float-time) seconds)))
+    (while (and (< (float-time) end) (not (and until (funcall until))))
+      (accept-process-output nil 0.05))))
+
+(defmacro my-test-with-tones (var &rest body)
+  "BODY with VAR a list of three 2-minute tones, mpv silent."
+  (declare (indent 1))
+  `(let* ((dir (file-name-as-directory (expand-file-name "tones" my-test-sandbox)))
+          (,var (mapcar (lambda (n) (expand-file-name (concat n ".mp3") dir)) '("one" "two" "three")))
+          (my/music-directory dir))
+     (make-directory dir t)
+     (dolist (file ,var)
+       (unless (file-exists-p file)
+         (call-process "ffmpeg" nil nil nil "-loglevel" "error" "-y" "-f" "lavfi"
+                       "-i" "sine=frequency=440:duration=120" "-metadata"
+                       (concat "title=" (file-name-base file)) file)))
+     (require 'emms)
+     (cl-letf (((symbol-function 'my/music--output-arg) (lambda () '("--ao=null")))
+               ((symbol-function 'my/music-ensure-mounted) #'ignore))
+       (unwind-protect (progn ,@body)
+         (emms-stop)
+         (my-test-music-wait 0.3)))))
+
+(ert-deftest music/a-paused-session-comes-back-paused-where-it-was ()
+  (skip-unless (and (executable-find "mpv") (executable-find "ffmpeg")))
+  (my-test-with-tones tones
+    (my/music--session-restore (list :queue tones :current (nth 1 tones) :title "two"
+                                     :playing nil :position 40 :volume 50))
+    (my-test-music-wait 5 (lambda () emms-player-paused-p))
+    (should emms-player-playing-p)        ; loaded in mpv, so it says paused
+    (should emms-player-paused-p)
+    (should (equal (emms-track-name (emms-playlist-current-selected-track)) (nth 1 tones)))
+    (should (string-match-p "two" (my/music-now-playing)))
+    (my-test-music-wait 1.5)
+    (should (< (abs (- emms-playing-time 40)) 1))   ; the clock stands still
+    ;; saving again keeps it paused there
+    (let ((saved (my/music--session-save)))
+      (should-not (plist-get saved :playing))
+      (should (< (abs (- (plist-get saved :position) 40)) 1)))
+    ;; and play carries on from there
+    (my/music-toggle)
+    (my-test-music-wait 3 (lambda () (not emms-player-paused-p)))
+    (should-not emms-player-paused-p)
+    (should (>= emms-playing-time 40))))
+
+(ert-deftest music/a-playing-session-plays-on-from-where-it-was ()
+  (skip-unless (and (executable-find "mpv") (executable-find "ffmpeg")))
+  (my-test-with-tones tones
+    (let ((my/session-resume-music t))
+      (my/music--session-restore (list :queue tones :current (nth 2 tones)
+                                       :playing t :position 30 :volume 50))
+      (my-test-music-wait 5 (lambda () (and emms-player-playing-p (> emms-playing-time 0))))
+      (should emms-player-playing-p)
+      (should-not emms-player-paused-p)
+      (should (>= emms-playing-time 30))
+      (should (equal (emms-track-name (emms-playlist-current-selected-track)) (nth 2 tones))))))
+
 ;;; test-music.el ends here

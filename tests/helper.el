@@ -30,7 +30,16 @@
       my/session-startup-picker nil
       lsp-session-file (expand-file-name "lsp-session" my-test-sandbox)
       recentf-save-file (expand-file-name "recentf" my-test-sandbox)
-      project-list-file (expand-file-name "projects" my-test-sandbox))
+      project-list-file (expand-file-name "projects" my-test-sandbox)
+      ;; the music player's queue, cache, socket and state
+      emms-directory (expand-file-name "emms/" my-test-sandbox)
+      emms-history-file (expand-file-name "emms/history" my-test-sandbox)
+      emms-cache-file (expand-file-name "emms/cache" my-test-sandbox)
+      emms-player-mpv-ipc-socket (expand-file-name "emms/mpv-ipc.sock" my-test-sandbox)
+      my/music-state-directory (expand-file-name "music/" my-test-sandbox))
+
+;; never show up as a media player on the desktop
+(advice-add 'emms-mpris-enable :override #'ignore)
 
 ;; nothing may ask anything
 (advice-add 'yes-or-no-p :override (lambda (&rest _) nil))

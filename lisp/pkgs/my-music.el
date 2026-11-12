@@ -3368,12 +3368,18 @@ Each item is \"--\" (a separator), (LABEL :sub ITEMS) for a submenu,
 ;; A session keeps the queue, the track and where in it, whether it was
 ;; playing, the volume, shuffle and repeat; loading it puts them back
 ;; (Settings › Sessions says whether it plays again or waits paused).
+;;
+;; A paused track comes back really paused: mpv loads it paused at the
+;; spot, so the mode line and the page say "paused" and play carries on
+;; from there.
 
 (defvar my/session-resume-music t
   "When a session loads: t plays again if it was playing, `paused' loads
 the track paused where it was, nil leaves music alone.")
 
-(defvar my/music--resume nil "(FILE . SECONDS): jump there when FILE starts.")
+(defvar my/music--resume nil
+  "(FILE SECONDS PAUSED): how FILE starts the next time it does.")
+
 
 (defvar emms-playing-time)
 (defvar emms-random-playlist)
@@ -3391,19 +3397,50 @@ the track paused where it was, nil leaves music alone.")
             :current (and track (emms-track-name track))
             :title (and track (my/music--description track))
             :playing (and emms-player-playing-p (not emms-player-paused-p) t)
-            :position (and emms-player-playing-p (bound-and-true-p emms-playing-time))
+            :position (or (and emms-player-playing-p (bound-and-true-p emms-playing-time))
+                          ;; restored but not started yet: keep where it was
+                          (and my/music--resume (equal (car my/music--resume) (emms-track-name track))
+                               (nth 1 my/music--resume)))
             :volume my/music-volume
             :shuffle (and (bound-and-true-p emms-random-playlist) t)
             :repeat-playlist (and (bound-and-true-p emms-repeat-playlist) t)
             :repeat-track (and (bound-and-true-p emms-repeat-track) t)))))
 
+(declare-function emms-player-mpv-cmd "emms-player-mpv")
+
+(defvar emms-player-mpv-stopped)
+(defvar emms-player-mpv-ipc-stop-command)
+(declare-function emms-player-mpv-proc-playing "emms-player-mpv")
+
+(defun my/music--start-resumed (fn track)
+  "Start TRACK through FN, or where a session left it (paused if it was).
+Sent as one batch with the load: until mpv is connected, emms keeps only
+the last command it was given."
+  (pcase my/music--resume
+    ((and `(,file ,seconds ,paused) (guard (equal (emms-track-name track) file)))
+     (let* ((cmd `(batch
+                   ;; mpv's start option: it begins there, no jump from 0:00
+                   ((set start ,(format "%d" (if (numberp seconds) seconds 0))))
+                   ((loadfile ,(emms-track-get track 'name) replace))
+                   ;; paused: it loads paused, not a sound
+                   ((set pause ,(if paused 'yes 'no)))))
+            (start (lambda () (emms-player-mpv-cmd cmd))))
+       (setq emms-player-mpv-stopped nil)
+       (emms-player-mpv-proc-playing nil)
+       (if emms-player-mpv-ipc-stop-command
+           (setq emms-player-mpv-ipc-stop-command start)
+         (funcall start))))
+    (_ (funcall fn track))))
+
 (defun my/music--resume-position ()
-  "When the track a session left off in starts: jump to where it was."
-  (when-let* ((resume my/music--resume)
-              (track (emms-playlist-current-selected-track)))
-    (setq my/music--resume nil)
-    (when (and (equal (emms-track-name track) (car resume)) (> (cdr resume) 2))
-      (run-at-time 0.4 nil (lambda () (ignore-errors (emms-seek-to (cdr resume))))))))
+  "When the track a session left off in starts: emms learns it's paused."
+  (when my/music--resume
+    (let ((paused (nth 2 my/music--resume)))
+      (setq my/music--resume nil)
+      ;; the start option would apply to every later track too
+      (emms-player-mpv-cmd '(set start "none"))
+      ;; mpv loaded it paused; this tells emms (and stops its clock)
+      (when (and paused (not emms-player-paused-p)) (emms-pause)))))
 
 (defun my/music--session-restore (data)
   (when (and my/session-resume-music (plist-get data :queue)
@@ -3432,15 +3469,22 @@ the track paused where it was, nil leaves music alone.")
         (unless (eq (and (bound-and-true-p emms-random-playlist) t) (plist-get data :shuffle))
           (emms-toggle-random-playlist))
         (my/music--save-state)
-        (when (and current (plist-get data :position))
-          (setq my/music--resume (cons current (plist-get data :position))))
-        ;; "paused" loads it without a sound: play carries on from where it was
-        (when (and (plist-get data :playing) (eq my/session-resume-music t))
-          (emms-start))
+        ;; it was playing, or paused somewhere in the track (stopped has
+        ;; no position): load it in mpv, paused unless it plays on
+        (let* ((position (plist-get data :position))
+               (play (and (plist-get data :playing) (eq my/session-resume-music t)))
+               (paused (not play)))
+          (when (and current (or (plist-get data :playing) position))
+            (setq my/music--resume (list current (or position 0) paused))
+            (emms-start)))
         (my/music-page-refresh)))))
 
 (with-eval-after-load 'emms
-  (add-hook 'emms-player-started-hook #'my/music--resume-position))
+  ;; last, after emms starts its clock: pausing then stops it too
+  (add-hook 'emms-player-started-hook #'my/music--resume-position 90))
+
+(with-eval-after-load 'emms-player-mpv
+  (advice-add 'emms-player-mpv-start :around #'my/music--start-resumed))
 
 (with-eval-after-load 'my-session
   (my/session-define-part 'music
@@ -3449,7 +3493,10 @@ the track paused where it was, nil leaves music alone.")
     :paths (lambda (data) (and my/session-resume-music (plist-get data :queue)
                                (list (cons my/music-directory "Music"))))
     :describe (lambda (data) (when-let ((title (plist-get data :title)))
-                               (concat (if (plist-get data :playing) "♪ " "♪ paused: ") title)))))
+                               (concat (cond ((plist-get data :playing) "♪ ")
+                                             ((plist-get data :position) "♪ paused: ")
+                                             (t "♪ stopped: "))
+                                       title)))))
 
 (provide 'my-music)
 
