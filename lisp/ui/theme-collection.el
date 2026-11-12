@@ -138,9 +138,10 @@ their colours from the selected frame, so it's the main one, not the popup."
 ;; ---------------------------------------------------------------------
 ;; Whatever the theme, after it loads:
 ;;
-;;   - the fringes (the strips either side of the text) are the
-;;     background, not a stripe of their own (ayu-dark paints them black
-;;     on navy, others grey)
+;;   - the fringes (the strips either side of the text) and the line
+;;     number column are the background, not a stripe of their own
+;;     (ayu-dark paints the fringes black on navy; modus and others give
+;;     the numbers a band)
 ;;   - nothing in the tree, the pickers, popups or plain text is
 ;;     underlined: many themes underline italic (so the picker's group
 ;;     titles), buttons, search matches or neotree's entries.  Links and
@@ -167,7 +168,11 @@ their colours from the selected frame, so it's the main one, not the popup."
 fringes and underlines where they mean nothing."
   (let ((bg (face-attribute 'default :background nil t)))
     (when (and (stringp bg) (not (string-prefix-p "unspecified" bg)))
-      (set-face-attribute 'fringe nil :background bg)))
+      (set-face-attribute 'fringe nil :background bg)
+      ;; the numbers' colours stay; only the band behind them goes
+      (dolist (face '(line-number line-number-current-line
+                      line-number-major-tick line-number-minor-tick))
+        (when (facep face) (set-face-attribute face nil :background bg)))))
   (dolist (face (face-list))
     (when (and (or (memq face my/themes-no-underline)
                    (let ((name (symbol-name face)))
