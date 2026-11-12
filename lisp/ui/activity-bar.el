@@ -36,10 +36,7 @@
 (declare-function nerd-icons-mdicon "nerd-icons")
 (declare-function neo-global--window-exists-p "neotree")
 (declare-function evil-define-key "evil-core")
-(declare-function claude-code-ide "claude-code-ide")
-(declare-function claude-code-ide-toggle "claude-code-ide")
-(declare-function claude-code-ide-mcp--sessions-for-project "claude-code-ide-mcp")
-(declare-function claude-code-ide--get-working-directory "claude-code-ide")
+(declare-function my/claude-toggle "my-claude")
 (declare-function claude-code-ide--display-buffer-in-side-window "claude-code-ide")
 
 (defvar neo-window-width)
@@ -201,12 +198,7 @@ so nothing opens by splitting the tree."
 (defun my/activity-claude ()
   "Show or hide Claude Code (starting it in the project if it isn't running)."
   (interactive)
-  (require 'claude-code-ide)
-  (if-let ((windows (my/activity-claude-p)))
-      (mapc #'delete-window windows)
-    (if (claude-code-ide-mcp--sessions-for-project (claude-code-ide--get-working-directory))
-        (claude-code-ide-toggle)
-      (claude-code-ide))))
+  (my/claude-toggle))
 
 ;; the rest are the panels that already exist
 
