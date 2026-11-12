@@ -134,6 +134,53 @@ their colours from the selected frame, so it's the main one, not the popup."
                                    (complete-with-action action names string pred)))
                                nil t)))))
 
+;;; the same quiet look on every theme
+;; ---------------------------------------------------------------------
+;; Whatever the theme, after it loads:
+;;
+;;   - the fringes (the strips either side of the text) are the
+;;     background, not a stripe of their own (ayu-dark paints them black
+;;     on navy, others grey)
+;;   - nothing in the tree, the pickers, popups or plain text is
+;;     underlined: many themes underline italic (so the picker's group
+;;     titles), buttons, search matches or neotree's entries.  Links and
+;;     the squiggles under errors and spelling stay.
+
+(defvar my/themes-no-underline
+  '(italic button lazy-highlight isearch match highlight show-paren-match
+    ido-first-match package-name tabulated-list-fake-header)
+  "Faces never underlined, on top of `my/themes-no-underline-prefixes'.")
+
+(defvar my/themes-no-underline-prefixes
+  '("neo-" "vertico" "consult-" "completions-" "company-" "corfu-" "marginalia-"
+    "orderless-" "which-key-" "ido-" "embark-" "my/settings-" "my/git-")
+  "Faces whose names start with one of these are never underlined.")
+
+(defun my/themes--plain-underline-p (face)
+  "Non-nil if FACE itself (not what it inherits) has a straight underline."
+  (let ((u (face-attribute face :underline nil nil)))
+    (and u (not (eq u 'unspecified))
+         (not (and (consp u) (eq (plist-get u :style) 'wave))))))
+
+(defun my/themes-tidy (&rest _)
+  "Take out the bits of the current theme that don't fit: coloured
+fringes and underlines where they mean nothing."
+  (let ((bg (face-attribute 'default :background nil t)))
+    (when (and (stringp bg) (not (string-prefix-p "unspecified" bg)))
+      (set-face-attribute 'fringe nil :background bg)))
+  (dolist (face (face-list))
+    (when (and (or (memq face my/themes-no-underline)
+                   (let ((name (symbol-name face)))
+                     (seq-some (lambda (prefix) (string-prefix-p prefix name))
+                               my/themes-no-underline-prefixes)))
+               (my/themes--plain-underline-p face))
+      (set-face-attribute face nil :underline nil))))
+
+;; after the theme and the panels' own hooks (nothing there reads these)
+(dolist (fn '(load-theme enable-theme))
+  (advice-add fn :after #'my/themes-tidy))
+(my/themes-tidy)
+
 (provide 'theme-collection)
 
 ;;; theme-collection.el ends here

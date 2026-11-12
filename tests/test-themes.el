@@ -23,3 +23,24 @@
     (should-not (equal before (my/tab--svg 10 "#000000" nil "")))
     (should-not (equal (substring-no-properties (my/tab--picture "<svg a/>"))
                        (substring-no-properties (my/tab--picture "<svg b/>"))))))
+
+(ert-deftest themes/tidy-takes-out-stripes-and-stray-underlines ()
+  (unless (facep 'neo-banner-face) (make-face 'neo-banner-face))
+  (let ((saved (mapcar (lambda (f) (cons f (face-attribute f :underline nil nil)))
+                       '(italic link neo-banner-face)))
+        (fringe (face-attribute 'fringe :background nil nil)))
+    (unwind-protect
+        (progn
+          (set-face-attribute 'italic nil :underline t)
+          (set-face-attribute 'neo-banner-face nil :underline '(:style wave))
+          (set-face-attribute 'link nil :underline t)
+          (my/themes-tidy)
+          (should-not (face-attribute 'italic :underline nil nil))
+          ;; squiggles stay, and so do real links
+          (should (equal (face-attribute 'neo-banner-face :underline nil nil) '(:style wave)))
+          (should (eq (face-attribute 'link :underline nil nil) t))
+          (set-face-attribute 'neo-banner-face nil :underline t)
+          (my/themes-tidy)
+          (should-not (face-attribute 'neo-banner-face :underline nil nil)))
+      (pcase-dolist (`(,f . ,u) saved) (when (facep f) (set-face-attribute f nil :underline u)))
+      (set-face-attribute 'fringe nil :background fringe))))
