@@ -224,6 +224,8 @@ ON-DONE gets t on success, nil on failure."
 (defface my/git-conflict '((t)) "Merge conflicts.")
 (defface my/git-hover '((t)) "An action under the mouse.")
 (defface my/git-selected '((t)) "The row you're on.")
+(defface my/git-row-hover '((t)) "The row under the mouse.")
+(defface my/git-button-hover '((t)) "The big button under the mouse.")
 
 (defun my/git-apply-theme (&rest _)
   (let* ((bg (my/tab--face-color 'default :background "#1e1f22"))
@@ -244,7 +246,11 @@ ON-DONE gets t on success, nil on failure."
                         :box (list :line-width '(1 . 4) :color (my/tab--mix fg bg 0.17)))
     (set-face-attribute 'my/git-action nil :foreground (my/tab--mix fg bg 0.7))
     (set-face-attribute 'my/git-selected nil :background (my/tab--mix fg bg 0.12) :extend t)
-    (set-face-attribute 'my/git-hover nil :foreground fg :background (my/tab--mix fg bg 0.14))
+    (set-face-attribute 'my/git-hover nil :foreground fg :background (my/tab--mix fg bg 0.2))
+    (set-face-attribute 'my/git-row-hover nil :background (my/tab--mix fg bg 0.07) :extend t)
+    (set-face-attribute 'my/git-button-hover nil :foreground fg
+                        :background (my/tab--mix fg bg 0.25)
+                        :box (list :line-width '(1 . 4) :color (my/tab--mix fg bg 0.25)))
     ;; softened so nothing shouts
     (set-face-attribute 'my/git-modified nil :foreground (my/tab--mix yellow bg 0.85))
     (set-face-attribute 'my/git-added nil :foreground (my/tab--mix green bg 0.85))
@@ -321,10 +327,14 @@ ON-DONE gets t on success, nil on failure."
       (setq buffer-invisibility-spec
             (append spec (cl-loop for i from 1 to my/git--rows
                                   collect (if (eql i n) (- i) i))))
-      (setq my/git--active n))))
+      (setq my/git--active n)
+      ;; changing the spec isn't a change to the text, so redisplay
+      ;; would otherwise keep showing the old row until something else
+      ;; moved (the row you just left stayed lit)
+      (force-window-update (current-buffer)))))
 
 (defun my/git--follow-point ()
-  "Show the actions of the row point is on."
+  "Show the actions of the row point is on (or the one under the mouse)."
   (my/git--activate (save-excursion
                       (let ((pos (line-beginning-position)))
                         (or (my/git--row-number-at pos)
@@ -333,13 +343,62 @@ ON-DONE gets t on success, nil on failure."
                               (and next (< next (line-end-position))
                                    (my/git--row-number-at next))))))))
 
+(defvar-local my/git--hover-overlay nil "Lights the row under the mouse.")
+(defvar my/git--hover-timer nil "Watches for the mouse leaving a row.")
+
 (defun my/git--hover (window _object pos)
-  "Show the actions of the row under the mouse (from `help-echo')."
+  "Light the row under the mouse and show its actions (from `help-echo')."
   (when (and (window-live-p window) pos)
     (with-current-buffer (window-buffer window)
+      (when (get-text-property pos 'my/git-list)
+        (my/git--hover-on window pos))
       (when-let ((n (my/git--row-number-at pos)))
         (my/git--activate n))
       (get-text-property pos 'my/git-tip))))
+
+(defun my/git--hover-on (window pos)
+  "Light POS's row in WINDOW until the mouse leaves it."
+  (let ((start (save-excursion (goto-char pos) (line-beginning-position)))
+        (end (save-excursion (goto-char pos) (min (point-max) (1+ (line-end-position))))))
+    (unless (overlayp my/git--hover-overlay)
+      (setq my/git--hover-overlay (make-overlay start end))
+      ;; under the row you're on (hl-line), which wins where both are
+      (overlay-put my/git--hover-overlay 'priority -60)
+      (overlay-put my/git--hover-overlay 'face 'my/git-row-hover))
+    (move-overlay my/git--hover-overlay start end)
+    (overlay-put my/git--hover-overlay 'window window)
+    (unless my/git--hover-timer
+      (setq my/git--hover-timer (run-at-time 0.1 0.1 #'my/git--hover-watch)))))
+
+(defun my/git--hover-off (buffer)
+  "BUFFER's row stops being lit, and the row you're on shows its actions again."
+  (when (buffer-live-p buffer)
+    (with-current-buffer buffer
+      (when (overlayp my/git--hover-overlay)
+        (delete-overlay my/git--hover-overlay)
+        (setq my/git--hover-overlay nil))
+      (when-let ((window (get-buffer-window buffer t)))
+        (with-selected-window window (my/git--follow-point))))))
+
+(defun my/git--hover-watch ()
+  "Unlight the hovered row once the mouse is somewhere else."
+  (let* ((mouse (mouse-pixel-position))
+         (posn (and (cadr mouse) (cddr mouse)
+                    (ignore-errors (posn-at-x-y (cadr mouse) (cddr mouse) (car mouse)))))
+         (window (and posn (posn-window posn)))
+         (pos (and posn (posn-point posn)))
+         (lit (seq-filter (lambda (b) (overlayp (buffer-local-value 'my/git--hover-overlay b)))
+                          (my/git--buffers))))
+    (dolist (buffer lit)
+      (let ((ov (buffer-local-value 'my/git--hover-overlay buffer)))
+        (unless (and (windowp window) (eq (window-buffer window) buffer) pos
+                     (eq (overlay-get ov 'window) window)
+                     (>= pos (overlay-start ov)) (< pos (overlay-end ov)))
+          (my/git--hover-off buffer))))
+    (unless (seq-some (lambda (b) (overlayp (buffer-local-value 'my/git--hover-overlay b)))
+                      (my/git--buffers))
+      (cancel-timer my/git--hover-timer)
+      (setq my/git--hover-timer nil))))
 
 ;;; drawing
 ;; ---------------------------------------------------------------------
@@ -403,7 +462,7 @@ ON-DONE gets t on success, nil on failure."
                                           'help-echo "Sync: pull, then push"))))
              (if busy (my/git--right (propertize busy 'face 'my/git-dim)) ""))
      'my/git-row-action #'my/git-switch-branch
-     'mouse-face 'my/git-hover
+     'my/git-list t
      'my/git-tip "Click to switch branch")
     (insert "\n")
     ;; message box
@@ -429,7 +488,7 @@ ON-DONE gets t on success, nil on failure."
                            (propertize " " 'display `(space :width (,(- pad (/ pad 2)))))))) 
         ;; the button's face goes under the icon's own (its font)
         (add-face-text-property 0 (length text) 'my/git-button t text)
-        (my/git--line (propertize text 'mouse-face 'my/git-hover)
+        (my/git--line (propertize text 'mouse-face 'my/git-button-hover)
                       'my/git-row-action fn)))
     (insert "\n")))
 
@@ -464,7 +523,8 @@ ON-DONE gets t on success, nil on failure."
     (my/git--line
      (my/git--two-ways (concat head (my/git--right badge))
                        (concat head (my/git--right (concat (my/git--actions actions) badge))))
-     'my/git-section id 'my/git-row-action (lambda () (interactive) (my/git-toggle-section id)))))
+     'my/git-section id 'my/git-list t
+     'my/git-row-action (lambda () (interactive) (my/git-toggle-section id)))))
 
 (defun my/git--file-row (entry kind width)
   "A changed file: icon, name, folder, letter; actions when you're on it."
@@ -500,7 +560,7 @@ ON-DONE gets t on success, nil on failure."
               (my/git--right (concat buttons letter))))
      'my/git-entry entry 'my/git-kind kind
      'my/git-row-action #'my/git-show-diff
-     'mouse-face 'hl-line)))
+     'my/git-list t)))
 
 (defun my/git--render ()
   "Draw this panel from `my/git--data'."
@@ -511,7 +571,10 @@ ON-DONE gets t on success, nil on failure."
          (here (if window (window-point window) (point)))
          (key (my/git--key-at here))
          (line (line-number-at-pos here))
-         (start (and window (window-start window))))
+         (start (and window (window-start window)))
+         (hovered (and (overlayp my/git--hover-overlay) (overlay-buffer my/git--hover-overlay)
+                       (list (overlay-get my/git--hover-overlay 'window)
+                             (line-number-at-pos (overlay-start my/git--hover-overlay))))))
     (erase-buffer)
     (setq my/git--rows 0 my/git--active nil)
     (insert "\n")
@@ -553,7 +616,7 @@ ON-DONE gets t on success, nil on failure."
               (my/git--line
                (concat "   " (my/git--glyph (my/git--icon "nf-cod-archive" "▤") 'my/git-dim) " "
                        (my/git--truncate (plist-get s :subject) (- width 6)))
-               'my/git-stash s 'my/git-row-action #'my/git-show-stash 'mouse-face 'hl-line)))
+               'my/git-stash s 'my/git-row-action #'my/git-show-stash 'my/git-list t)))
           (insert "\n"))
         (when-let ((commits (plist-get data :commits)))
           (my/git--section 'commits "RECENT COMMITS" nil nil)
@@ -565,7 +628,7 @@ ON-DONE gets t on success, nil on failure."
                  (concat "   " (my/git--glyph (my/git--icon "nf-cod-git_commit" "○") 'my/git-dim) " "
                          (my/git--truncate (plist-get c :subject) room)
                          (my/git--right (propertize ago 'face 'my/git-dim)))
-                 'my/git-commit c 'my/git-row-action #'my/git-show-commit 'mouse-face 'hl-line
+                 'my/git-commit c 'my/git-row-action #'my/git-show-commit 'my/git-list t
                  'my/git-tip (format "%s  %s" (plist-get c :hash) (plist-get c :author)))))))))
     ;; put the cursor back where it was
     (goto-char (or (and key (my/git--find-key key))
@@ -577,7 +640,13 @@ ON-DONE gets t on success, nil on failure."
     (when window
       (set-window-point window (point))
       (when start (set-window-start window (min start (point-max)) t)))
-    (my/git--follow-point)))
+    (my/git--follow-point)
+    ;; the mouse hasn't moved: keep its row lit
+    (when hovered
+      (let ((pos (save-excursion (goto-char (point-min)) (forward-line (1- (cadr hovered))) (point))))
+        (if (and (window-live-p (car hovered)) (get-text-property pos 'my/git-list))
+            (my/git--hover (car hovered) nil pos)
+          (delete-overlay my/git--hover-overlay))))))
 
 (defun my/git--key-at (pos)
   "What's at POS, to find it again after a redraw."

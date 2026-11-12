@@ -46,4 +46,39 @@
   (my-test-with-dir dir
     (should-not (plist-get (my/git--status dir) :branch))))
 
-;;; test-git.el ends here
+
+
+(ert-deftest git/hover-lights-one-row-and-lets-go ()
+  (my-test-with-repo dir
+    (my-test-write dir "a.rs" "a\n")
+    (my-test-write dir "b.rs" "b\n")
+    (my-test-write dir "c.rs" "c\n")
+    (let ((buffer (my/git--buffer dir)))
+      (unwind-protect
+          (with-current-buffer buffer
+            (let* ((window (selected-window))
+                   (at (lambda (s) (save-excursion (goto-char (point-min)) (search-forward s) (point))))
+                   (row (lambda (s) (my/git--row-number-at (funcall at s)))))
+              (set-window-buffer window buffer)
+              (goto-char (funcall at "a.rs"))
+              (my/git--follow-point)
+              (my/git--hover window nil (funcall at "b.rs"))
+              ;; only b's line is lit, and it shows its actions
+              (should (equal (buffer-substring (overlay-start my/git--hover-overlay)
+                                               (overlay-end my/git--hover-overlay))
+                             (save-excursion (goto-char (funcall at "b.rs"))
+                                             (buffer-substring (line-beginning-position)
+                                                               (1+ (line-end-position))))))
+              (should (eq my/git--active (funcall row "b.rs")))
+              ;; no row's highlight runs into the next one
+              (should-not (text-property-any (point-min) (point-max) 'mouse-face 'hl-line))
+              ;; a refresh with the mouse still there keeps it lit
+              (my/git-refresh)
+              (should (eq my/git--active (funcall row "b.rs")))
+              ;; the mouse leaves: back to the row you're on
+              (my/git--hover-off buffer)
+              (should-not my/git--hover-overlay)
+              (should (eq my/git--active (funcall row "a.rs")))))
+        (when (timerp my/git--hover-timer) (cancel-timer my/git--hover-timer) (setq my/git--hover-timer nil))
+        (when (timerp my/git--timer) (cancel-timer my/git--timer) (setq my/git--timer nil))
+        (kill-buffer buffer)))))
