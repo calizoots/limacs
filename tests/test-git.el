@@ -82,3 +82,122 @@
         (when (timerp my/git--hover-timer) (cancel-timer my/git--hover-timer) (setq my/git--hover-timer nil))
         (when (timerp my/git--timer) (cancel-timer my/git--timer) (setq my/git--timer nil))
         (kill-buffer buffer)))))
+
+;;; merges, rebases, push to
+;; ---------------------------------------------------------------------
+
+(defun my-test-git-wait (root)
+  "Wait for ROOT's background git job to finish."
+  (let ((n 0))
+    (while (and (gethash root my/git--busy) (< n 200))
+      (accept-process-output nil 0.05)
+      (cl-incf n))))
+
+(defmacro my-test-with-conflict (var &rest body)
+  "A repo where main and feature both changed f.txt, on main."
+  (declare (indent 1))
+  `(my-test-with-repo ,var
+     (let ((process-environment (append '("GIT_AUTHOR_NAME=test" "GIT_AUTHOR_EMAIL=test@example.invalid"
+                                          "GIT_COMMITTER_NAME=test" "GIT_COMMITTER_EMAIL=test@example.invalid"
+                                          "GIT_CONFIG_GLOBAL=/dev/null")
+                                        process-environment)))
+       (my-test-write ,var "f.txt" "base\n")
+       (my-test-git ,var "add" "-A") (my-test-git ,var "commit" "-qm" "base")
+       (my-test-git ,var "switch" "-q" "-c" "feature")
+       (my-test-write ,var "f.txt" "theirs\n")
+       (my-test-git ,var "commit" "-qam" "feature change")
+       (my-test-git ,var "switch" "-q" "main")
+       (my-test-write ,var "f.txt" "ours\n")
+       (my-test-git ,var "commit" "-qam" "main change")
+       (cl-letf (((symbol-function 'y-or-n-p) (lambda (&rest _) t))
+                 ((symbol-function 'yes-or-no-p) (lambda (&rest _) t)))
+         ,@body))))
+
+(defun my-test-git-file (dir file)
+  (with-temp-buffer (insert-file-contents (expand-file-name file dir)) (buffer-string)))
+
+(ert-deftest git/merge-with-a-conflict-keep-current-then-continue ()
+  (my-test-with-conflict dir
+    (let ((default-directory dir) (buffer nil))
+      (unwind-protect
+          (progn
+            (my/git--merge "feature")
+            (my-test-git-wait dir)
+            (let* ((data (my/git--status dir)) (op (plist-get data :op)))
+              (should (eq (plist-get op :kind) 'merge))
+              (should (equal (plist-get op :what) "feature"))
+              (should (equal (mapcar (lambda (e) (plist-get e :path)) (plist-get data :conflicts)) '("f.txt")))
+              (should (equal (my/git--sides data) '("main" . "feature"))))
+            (setq buffer (my/git--buffer dir))
+            (with-current-buffer buffer
+              ;; the banner says what's going on
+              (should (string-match-p "Merging feature\n *into main" (buffer-string)))
+              (should (string-match-p "1 conflict to resolve" (buffer-string)))
+              (goto-char (point-min)) (search-forward "f.txt")
+              ;; the menu offers both sides by name, and the way out
+              (let ((labels (mapcar (lambda (i) (if (consp i) (car i) i)) (my/git--menu-items))))
+                (should (member "Keep current  (main)" labels))
+                (should (member "Take incoming  (feature)" labels))
+                (should (member "Abort the merge" labels))
+                (should (member "Push to…" labels)))
+              (my/git-keep-current))
+            (should (equal (my-test-git-file dir "f.txt") "ours\n"))
+            (my/git-continue)
+            (my-test-git-wait dir)
+            (should-not (plist-get (my/git--status dir) :op))
+            ;; a real merge commit: two parents
+            (should (equal (length (split-string (string-trim (my-test-git dir "log" "-1" "--format=%P")))) 2)))
+        (when (timerp my/git--timer) (cancel-timer my/git--timer) (setq my/git--timer nil))
+        (when (buffer-live-p buffer) (kill-buffer buffer))))))
+
+(ert-deftest git/rebase-with-a-conflict-names-sides-and-aborts ()
+  (my-test-with-conflict dir
+    (let ((default-directory dir))
+      (my-test-git dir "switch" "-q" "feature")
+      (my/git--rebase "main")
+      (my-test-git-wait dir)
+      (let* ((data (my/git--status dir)) (op (plist-get data :op)))
+        (should (eq (plist-get op :kind) 'rebase))
+        (should (equal (plist-get op :what) "feature"))
+        (should (equal (plist-get op :onto) "main"))
+        (should (equal (list (plist-get op :step) (plist-get op :steps)) '(1 1)))
+        ;; in a rebase, current is where you're going
+        (should (equal (car (my/git--sides data)) "main")))
+      (my/git-abort)
+      (should-not (plist-get (my/git--status dir) :op))
+      (should (equal (plist-get (my/git--status dir) :branch) "feature"))
+      (should (equal (my-test-git-file dir "f.txt") "theirs\n")))))
+
+(ert-deftest git/rebase-take-incoming-then-continue ()
+  (my-test-with-conflict dir
+    (let ((default-directory dir) (buffer nil))
+      (unwind-protect
+          (progn
+            (my-test-git dir "switch" "-q" "feature")
+            (my/git--rebase "main")
+            (my-test-git-wait dir)
+            (setq buffer (my/git--buffer dir))
+            (with-current-buffer buffer
+              (goto-char (point-min)) (search-forward "f.txt")
+              (my/git-take-incoming))
+            (my/git-continue)
+            (my-test-git-wait dir)
+            (should-not (plist-get (my/git--status dir) :op))
+            (should (equal (my-test-git-file dir "f.txt") "theirs\n"))
+            ;; feature now sits on main
+            (should (equal (string-trim (my-test-git dir "log" "--format=%s" "-3"))
+                           "feature change\nmain change\nbase")))
+        (when (timerp my/git--timer) (cancel-timer my/git--timer) (setq my/git--timer nil))
+        (when (buffer-live-p buffer) (kill-buffer buffer))))))
+
+(ert-deftest git/push-to-another-branch ()
+  (my-test-with-repo dir
+    (my-test-with-dir remote
+      (my-test-git remote "init" "-q" "--bare")
+      (my-test-git dir "remote" "add" "origin" remote)
+      (let ((default-directory dir))
+        (cl-letf (((symbol-function 'y-or-n-p) (lambda (&rest _) t)))
+          (my/git--push-to "origin" "staging"))
+        (my-test-git-wait dir)
+        (should (equal (string-trim (my-test-git remote "rev-parse" "staging"))
+                       (string-trim (my-test-git dir "rev-parse" "HEAD"))))))))

@@ -24,6 +24,10 @@
 ;;   S    stage all    U  unstage all         TAB  fold a section
 ;;   c    write the message / commit          C  amend the last commit
 ;;   P    push         F  pull                f  fetch
+;;   m    merge a branch into this             r  rebase this onto…
+;;   A    abort the merge / rebase going on (c continues it)
+;;   (⋯ menu: Push to… pushes this branch to another one, master → staging;
+;;    Pull (rebase); on a conflict, keep current or take incoming)
 ;;   b    switch branch                       B  new branch
 ;;   z    stash        Z  pop the last stash  X  undo the last commit
 ;;   g    refresh      $  git's output        q  close     ?  keys
@@ -44,6 +48,7 @@
 (declare-function my/menu "tabs")
 (declare-function my/activity--editor-window "activity-bar")
 (declare-function my/activity-render "activity-bar")
+(declare-function smerge-next "smerge-mode")
 
 (defvar my/git-recent-count 8 "How many recent commits the panel lists.")
 (defvar my/git-max-rows 300 "Most changed files listed (a missing .gitignore can mean thousands).")
@@ -58,7 +63,8 @@
 (defun my/git--call (&rest args)
   "Run git ARGS in `default-directory'; (EXIT . OUTPUT), stderr included."
   (with-temp-buffer
-    (let ((code (apply #'process-file "git" nil t nil (append my/git--global-args args))))
+    (let* ((process-environment (my/git--environment))
+           (code (apply #'process-file "git" nil t nil (append my/git--global-args args))))
       (cons code (buffer-string)))))
 
 (defun my/git--out (&rest args)
@@ -106,7 +112,9 @@
 
 (defun my/git--environment ()
   "The environment for git jobs: passwords go to the desktop's own prompt."
-  (append (list "GIT_TERMINAL_PROMPT=0")
+  ;; GIT_EDITOR: a merge or rebase going on takes its message as is
+  ;; rather than waiting on an editor nobody sees
+  (append (list "GIT_TERMINAL_PROMPT=0" "GIT_EDITOR=true")
           (when (and (getenv "SSH_ASKPASS") (not (getenv "SSH_ASKPASS_REQUIRE")))
             (list "SSH_ASKPASS_REQUIRE=force"))
           process-environment))
@@ -180,8 +188,70 @@ ON-DONE gets t on success, nil on failure."
           :ahead ahead :behind behind
           :staged (nreverse staged) :changes (nreverse changes) :conflicts (nreverse conflicts)
           :remotes (split-string (or (my/git--out "remote") "") "\n" t)
+          :op (my/git--operation)
           :commits (unless (equal oid "(initial)") (my/git--commits))
           :stashes (my/git--stashes))))
+
+(defun my/git--name-of (commit)
+  "A branch-ish name for COMMIT (main, origin/main, main~2), or its short hash."
+  (when commit
+    (let ((name (my/git--out "name-rev" "--name-only" "--no-undefined" "--exclude=refs/tags/*" commit)))
+      (if name
+          (string-remove-prefix "remotes/" (string-trim name))
+        (substring commit 0 (min 7 (length commit)))))))
+
+(defun my/git--operation ()
+  "What's half done in `default-directory', or nil:
+\(:kind merge|rebase|cherry-pick|revert :what NAME :onto NAME :step N :steps N)."
+  (when-let ((dir (my/git--out "rev-parse" "--git-dir")))
+    (let* ((dir (file-name-as-directory (expand-file-name (string-trim dir))))
+           (there (lambda (f) (file-exists-p (concat dir f))))
+           (read (lambda (f)
+                   (when (file-readable-p (concat dir f))
+                     (with-temp-buffer
+                       (insert-file-contents (concat dir f))
+                       (string-trim (buffer-string))))))
+           (number (lambda (f) (when-let ((n (funcall read f))) (string-to-number n)))))
+      (cond
+       ((or (funcall there "rebase-merge") (funcall there "rebase-apply/onto"))
+        (let* ((merge (funcall there "rebase-merge"))
+               (sub (if merge "rebase-merge/" "rebase-apply/"))
+               (head (funcall read (concat sub "head-name"))))
+          (list :kind 'rebase
+                :what (if (and head (string-prefix-p "refs/heads/" head))
+                          (substring head 11)
+                        "a detached HEAD")
+                :onto (my/git--name-of (funcall read (concat sub "onto")))
+                :step (funcall number (concat sub (if merge "msgnum" "next")))
+                :steps (funcall number (concat sub (if merge "end" "last"))))))
+       ((funcall there "MERGE_HEAD")
+        (let ((msg (or (funcall read "MERGE_MSG") "")))
+          (list :kind 'merge
+                :what (if (string-match "'\\([^']+\\)'" msg)
+                          (match-string 1 msg)
+                        (my/git--name-of (car (split-string (funcall read "MERGE_HEAD"))))))))
+       ((funcall there "CHERRY_PICK_HEAD")
+        (list :kind 'cherry-pick :what (my/git--name-of (funcall read "CHERRY_PICK_HEAD"))))
+       ((funcall there "REVERT_HEAD")
+        (list :kind 'revert :what (my/git--name-of (funcall read "REVERT_HEAD"))))))))
+
+(defun my/git--op-words (op)
+  "(VERB NOUN) for OP: (\"Merging\" \"merge\")."
+  (pcase (plist-get op :kind)
+    ('merge '("Merging" "merge"))
+    ('rebase '("Rebasing" "rebase"))
+    ('cherry-pick '("Cherry-picking" "cherry-pick"))
+    ('revert '("Reverting" "revert"))))
+
+(defun my/git--sides (data)
+  "(CURRENT . INCOMING): what each side of a conflict is called right now.
+In a rebase git's ours is the branch you're going onto; theirs is yours."
+  (let ((op (plist-get data :op)) (branch (plist-get data :branch)))
+    (pcase (plist-get op :kind)
+      ('rebase (cons (or (plist-get op :onto) "upstream")
+                     (format "your %s commit" (plist-get op :what))))
+      (_ (cons (if (equal branch "(detached)") "HEAD" branch)
+               (or (plist-get op :what) "incoming"))))))
 
 (defun my/git--ago (seconds)
   (let ((d (- (float-time) seconds)))
@@ -225,6 +295,8 @@ ON-DONE gets t on success, nil on failure."
 (defface my/git-hover '((t)) "An action under the mouse.")
 (defface my/git-selected '((t)) "The row you're on.")
 (defface my/git-row-hover '((t)) "The row under the mouse.")
+(defface my/git-banner '((t)) "The merge / rebase going on.")
+(defface my/git-chip '((t)) "A small button (Continue, Abort).")
 (defface my/git-button-hover '((t)) "The big button under the mouse.")
 
 (defun my/git-apply-theme (&rest _)
@@ -247,6 +319,9 @@ ON-DONE gets t on success, nil on failure."
     (set-face-attribute 'my/git-action nil :foreground (my/tab--mix fg bg 0.7))
     (set-face-attribute 'my/git-selected nil :background (my/tab--mix fg bg 0.12) :extend t)
     (set-face-attribute 'my/git-hover nil :foreground fg :background (my/tab--mix fg bg 0.2))
+    (set-face-attribute 'my/git-banner nil :foreground fg :background (my/tab--mix yellow bg 0.1) :extend t)
+    (set-face-attribute 'my/git-chip nil :foreground fg :background (my/tab--mix fg bg 0.16)
+                        :box (list :line-width '(1 . 2) :color (my/tab--mix fg bg 0.16)))
     (set-face-attribute 'my/git-row-hover nil :background (my/tab--mix fg bg 0.07) :extend t)
     (set-face-attribute 'my/git-button-hover nil :foreground fg
                         :background (my/tab--mix fg bg 0.25)
@@ -440,7 +515,10 @@ ON-DONE gets t on success, nil on failure."
 
 (defun my/git--top (data width)
   "The branch line, message box and big button."
-  (let* ((branch (plist-get data :branch))
+  (let* ((op (plist-get data :op))
+         (branch (if (and (eq (plist-get op :kind) 'rebase) (equal (plist-get data :branch) "(detached)"))
+                     (plist-get op :what)
+                   (plist-get data :branch)))
          (ahead (plist-get data :ahead)) (behind (plist-get data :behind))
          (busy (gethash my/git--root my/git--busy))
          (staged (plist-get data :staged)) (changes (plist-get data :changes))
@@ -449,8 +527,9 @@ ON-DONE gets t on success, nil on failure."
     ;; branch
     (my/git--line
      (concat " " (my/git--glyph (my/git--icon "nf-cod-git_branch" "⎇") 'my/git-dim) " "
-             (propertize (or branch "?") 'face 'default)
-             (cond ((not (plist-get data :upstream))
+             (propertize (my/git--truncate (or branch "?") (- width 5)) 'face 'default)
+             (cond ((> (+ (string-width (or branch "?")) 19) width) "")
+                   ((not (plist-get data :upstream))
                     (propertize "  not published" 'face 'my/git-dim))
                    ((and (zerop ahead) (zerop behind)) "")
                    (t (concat "  "
@@ -465,6 +544,7 @@ ON-DONE gets t on success, nil on failure."
      'my/git-list t
      'my/git-tip "Click to switch branch")
     (insert "\n")
+    (when op (my/git--banner data op width))
     ;; message box
     (let ((shown (cond ((my/git--message-window) "Writing the message above…")
                        ((and message (not (string-empty-p message)))
@@ -492,11 +572,68 @@ ON-DONE gets t on success, nil on failure."
                       'my/git-row-action fn)))
     (insert "\n")))
 
+(defun my/git--chip (label help fn)
+  "A small clickable LABEL."
+  (propertize (concat " " label " ") 'face 'my/git-chip 'mouse-face 'my/git-button-hover
+              'my/git-click fn 'help-echo help))
+
+(defun my/git--banner-line (content)
+  "Insert CONTENT as a line of the banner (its colours kept, on the banner's)."
+  (let ((string (concat content "\n")))
+    (add-face-text-property 0 (length string) 'my/git-banner t string)
+    (insert string)))
+
+(defun my/git--banner (data op width)
+  "What's half done (OP), how far, and its Continue / Skip / Abort."
+  (pcase-let* ((`(,verb ,noun) (my/git--op-words op))
+               (conflicts (length (plist-get data :conflicts)))
+               (step (plist-get op :step)) (steps (plist-get op :steps))
+               (icon (my/git--glyph (my/git--icon (if (eq (plist-get op :kind) 'rebase)
+                                                      "nf-cod-git_pull_request" "nf-cod-git_merge")
+                                                  "⑂")))
+               (title (format "%s %s" verb (plist-get op :what)))
+               (where (pcase (plist-get op :kind)
+                        ('merge (format "into %s" (plist-get data :branch)))
+                        ('rebase (format "onto %s" (plist-get op :onto)))
+                        (_ (format "onto %s" (plist-get data :branch)))))
+               (progress (if (and step steps (> steps 0)) (format "commit %d of %d" step steps) ""))
+               (room (- width 6)))
+    (my/git--banner-line "")
+    (my/git--banner-line
+     (propertize (concat " " icon " " (my/git--truncate title room))
+                 'help-echo (concat title " " where)))
+    (my/git--banner-line
+     (concat "    " (propertize (my/git--truncate (concat where (if (string-empty-p progress) "" "  ·  ") progress)
+                                                  room)
+                                'face 'my/git-dim)))
+    (my/git--banner-line
+     (concat "    "
+             (if (> conflicts 0)
+                 (propertize (format "%d %s to resolve" conflicts (if (= conflicts 1) "conflict" "conflicts"))
+                             'face 'my/git-conflict)
+               (propertize (format "Resolved: continue the %s" noun) 'face 'my/git-dim))))
+    (my/git--banner-line "")
+    (my/git--banner-line
+     (concat "    "
+             (my/git--chip "Continue" (format "Continue the %s  (c)" noun) #'my/git-continue)
+             " "
+             (if (eq (plist-get op :kind) 'rebase)
+                 (concat (my/git--chip "Skip" "Leave this commit out" #'my/git-skip) " ")
+               "")
+             (my/git--chip "Abort" (format "Back to before the %s  (A)" noun) #'my/git-abort)))
+    (my/git--banner-line "")
+    (insert "\n")))
+
 (defun my/git--main-action (data staged changes message)
   "(LABEL FUNCTION) for the button under the message box."
   (let ((ahead (plist-get data :ahead)) (behind (plist-get data :behind))
+        (op (plist-get data :op))
         (check (my/git--glyph (my/git--icon "nf-cod-check" "✓"))))
     (cond
+     ((and op (plist-get data :conflicts))
+      (list (concat (my/git--glyph (my/git--icon "nf-cod-go_to_file" "↗")) " Open the next conflict")
+            #'my/git-next-conflict))
+     (op (list (concat check " Continue " (cadr (my/git--op-words op))) #'my/git-continue))
      ((or staged changes (and message (not (string-empty-p message))))
       (list (concat check (if (or staged (null changes)) " Commit" " Commit all"))
             #'my/git-commit))
@@ -559,7 +696,7 @@ ON-DONE gets t on success, nil on failure."
                      "")
               (my/git--right (concat buttons letter))))
      'my/git-entry entry 'my/git-kind kind
-     'my/git-row-action #'my/git-show-diff
+     'my/git-row-action (if (eq kind 'conflicts) #'my/git-open #'my/git-show-diff)
      'my/git-list t)))
 
 (defun my/git--render ()
@@ -589,7 +726,7 @@ ON-DONE gets t on success, nil on failure."
             (unstage-all `(,(my/git--icon "nf-cod-remove" "−") "Unstage all" my/git-unstage-all))
             (discard-all `(,(my/git--icon "nf-cod-discard" "↶") "Discard all changes" my/git-discard-all)))
         (when conflicts
-          (my/git--section 'conflicts "MERGE CHANGES" (length conflicts) nil)
+          (my/git--section 'conflicts "CONFLICTS" (length conflicts) nil)
           (unless (memq 'conflicts my/git--folded)
             (dolist (e conflicts) (my/git--file-row e 'conflicts width))))
         (when staged
@@ -777,9 +914,25 @@ ON-DONE gets t on success, nil on failure."
     (popup-menu (my/menu "Source Control" (my/git--menu-items)) event)))
 
 (defun my/git--menu-items ()
-  (let ((entry (get-text-property (point) 'my/git-entry))
-        (kind (get-text-property (point) 'my/git-kind)))
-    `(,@(when entry
+  (let* ((entry (get-text-property (point) 'my/git-entry))
+         (kind (get-text-property (point) 'my/git-kind))
+         (data (or my/git--data (my/git--status (my/git--panel-root))))
+         (op (plist-get data :op))
+         (noun (cadr (my/git--op-words op)))
+         (sides (my/git--sides data)))
+    `(,@(when (eq kind 'conflicts)
+          `(("Open the conflict" my/git-open :keys "RET")
+            (,(format "Keep current  (%s)" (car sides)) my/git-keep-current)
+            (,(format "Take incoming  (%s)" (cdr sides)) my/git-take-incoming)
+            ("Mark resolved (stage)" my/git-stage :keys "s")
+            "--"))
+      ,@(when op
+          `((,(format "Continue the %s" noun) my/git-continue :keys "c")
+            ,@(when (eq (plist-get op :kind) 'rebase)
+                '(("Skip this commit" my/git-skip)))
+            (,(format "Abort the %s" noun) my/git-abort :keys "A")
+            "--"))
+      ,@(when (and entry (not (eq kind 'conflicts)))
           `(("Show the changes" my/git-show-diff :keys "RET")
             ("Open the file" my/git-open :keys "o")
             ,(if (eq kind 'staged) '("Unstage" my/git-unstage :keys "u")
@@ -791,9 +944,14 @@ ON-DONE gets t on success, nil on failure."
       ("Undo the last commit" my/git-undo-commit :keys "X")
       "--"
       ("Pull" my/git-pull :keys "F")
+      ("Pull (rebase)" my/git-pull-rebase)
       ("Push" my/git-push :keys "P")
+      ("Push to…" my/git-push-to)
       ("Sync (pull then push)" my/git-sync)
       ("Fetch" my/git-fetch :keys "f")
+      "--"
+      ("Merge a branch into this…" my/git-merge :keys "m")
+      ("Rebase this onto…" my/git-rebase :keys "r")
       "--"
       ("Switch branch…" my/git-switch-branch :keys "b")
       ("New branch…" my/git-new-branch :keys "B")
@@ -895,9 +1053,11 @@ ON-DONE gets t on success, nil on failure."
   "Open the file at point in the code area."
   (interactive)
   (let ((file (expand-file-name (plist-get (my/git--entry) :path) my/git--root)))
-    (unless (file-exists-p file) (user-error "It's been deleted"))
-    (select-window (or (my/git--editor-window) (selected-window)))
-    (find-file file)))
+    (if (eq (get-text-property (point) 'my/git-kind) 'conflicts)
+        (my/git--open-conflict file)
+      (unless (file-exists-p file) (user-error "It's been deleted"))
+      (select-window (or (my/git--editor-window) (selected-window)))
+      (find-file file))))
 
 ;;; diffs
 ;; ---------------------------------------------------------------------
@@ -1094,7 +1254,8 @@ Nothing staged: offers to commit every change.  No message yet: opens the box."
          (amend (buffer-local-value 'my/git--amend buffer))
          (default-directory root))
     (cond
-     ((plist-get data :conflicts) (user-error "Resolve the merge conflicts first"))
+     ((plist-get data :conflicts) (user-error "Resolve the conflicts first"))
+     ((and (plist-get data :op) (not amend)) (my/git-continue))
      ((and (not amend) (null (plist-get data :staged)) (null (plist-get data :changes)))
       (user-error "Nothing to commit"))
      ((string-empty-p message) (my/git-edit-message))
@@ -1169,6 +1330,41 @@ Nothing staged: offers to commit every change.  No message yet: opens the box."
         (when (y-or-n-p (format "Publish %s to %s? " branch remote))
           (my/git--async root "Publishing…" (list "push" "-u" remote branch)))))))
 
+(defun my/git-push-to ()
+  "Push this branch to another branch of a remote (master here to
+staging there, say)."
+  (interactive)
+  (my/git--pick #'my/git--push-to))
+
+(defun my/git--push-to (remote target)
+  (interactive
+   (let* ((root (my/git--panel-root))
+          (default-directory root)
+          (data (my/git--status root))
+          (branch (plist-get data :branch))
+          (remotes (or (plist-get data :remotes)
+                       (user-error "This repository has no remote (git remote add origin URL)")))
+          (remote (if (cdr remotes)
+                      (completing-read (format "Push %s to which remote: " branch) remotes nil t nil nil
+                                       (if (member "origin" remotes) "origin" (car remotes)))
+                    (car remotes)))
+          (theirs (seq-remove (lambda (b) (equal b "HEAD"))
+                              (mapcar (lambda (ref) (string-remove-prefix (concat remote "/") ref))
+                                      (split-string (or (my/git--out "for-each-ref" "--format=%(refname:short)"
+                                                                     (concat "refs/remotes/" remote))
+                                                        "")
+                                                    "\n" t)))))
+     (when (equal branch "(detached)") (user-error "Not on a branch"))
+     ;; any name: one the remote doesn't have yet is made there
+     (list remote (string-trim (completing-read (format "Push %s to %s/: " branch remote)
+                                                theirs nil nil)))))
+  (let* ((root (my/git--panel-root))
+         (branch (plist-get (my/git--status root) :branch)))
+    (when (string-empty-p target) (user-error "No branch given"))
+    (when (y-or-n-p (format "Push %s to %s/%s? " branch remote target))
+      (my/git--async root (format "Pushing to %s…" target)
+                     (list "push" remote (concat "HEAD:refs/heads/" target))))))
+
 (defun my/git-pull ()
   "Pull into the branch."
   (interactive)
@@ -1203,6 +1399,180 @@ Nothing staged: offers to commit every change.  No message yet: opens the box."
 (defun my/git-fetch ()
   (interactive)
   (my/git--async (my/git--panel-root) "Fetching…" (list "fetch" "--all" "--prune")))
+
+(defun my/git-pull-rebase ()
+  "Pull, putting your commits on top of what came in (no merge commit)."
+  (interactive)
+  (let ((root (my/git--panel-root)))
+    (my/git--async root "Pulling…" (list "pull" "--rebase")
+                   (lambda (ok) (unless ok (my/git--stopped-for-conflicts root))))
+    (my/git--revert-after root)))
+
+;;; merges and rebases
+;; ---------------------------------------------------------------------
+;; While one is going on the panel says so (a banner with Continue, Skip
+;; and Abort), conflicted files are listed first, and the big button
+;; opens the next conflict, then continues.  Opening a conflicted file
+;; turns on smerge-mode: keep one side or both, hunk by hunk.
+
+(defun my/git--branches (root)
+  "Branches you could merge or rebase onto: local ones, then remote ones
+not already local, without the one you're on."
+  (let* ((default-directory root)
+         (refs (lambda (where)
+                 (split-string (or (my/git--out "for-each-ref" "--format=%(refname:short)" where) "")
+                               "\n" t)))
+         (here (string-trim (or (my/git--out "branch" "--show-current") "")))
+         (local (funcall refs "refs/heads"))
+         (remote (seq-remove (lambda (b) (or (string-suffix-p "/HEAD" b) (not (string-match-p "/" b))))
+                             (funcall refs "refs/remotes"))))
+    (remove here (append local remote))))
+
+(defun my/git--op (root)
+  (let ((default-directory root)) (my/git--operation)))
+
+(defun my/git--stopped-for-conflicts (root)
+  "If ROOT's job stopped half way on conflicts, say what to do."
+  (when-let ((op (my/git--op root)))
+    (run-at-time 0.1 nil
+                 (lambda ()
+                   (message "%s stopped on conflicts: resolve them (the panel lists them), then Continue"
+                            (car (my/git--op-words op)))))))
+
+(defun my/git-merge ()
+  "Merge a branch into the one you're on."
+  (interactive)
+  (my/git--pick #'my/git--merge))
+
+(defun my/git--merge (branch)
+  (interactive
+   (let* ((root (my/git--panel-root))
+          (here (plist-get (my/git--status root) :branch)))
+     (when (my/git--op root) (user-error "Finish or abort what's going on first"))
+     (list (completing-read (format "Merge into %s: " here) (my/git--branches root) nil t))))
+  (let ((root (my/git--panel-root)))
+    (my/git--async root (format "Merging %s…" branch) (list "merge" "--no-edit" branch)
+                   (lambda (ok) (unless ok (my/git--stopped-for-conflicts root))))
+    (my/git--revert-after root)))
+
+(defun my/git-rebase ()
+  "Replay the branch you're on onto another one."
+  (interactive)
+  (my/git--pick #'my/git--rebase))
+
+(defun my/git--rebase (onto)
+  (interactive
+   (let* ((root (my/git--panel-root))
+          (here (plist-get (my/git--status root) :branch)))
+     (when (my/git--op root) (user-error "Finish or abort what's going on first"))
+     (list (completing-read (format "Rebase %s onto: " here) (my/git--branches root) nil t))))
+  (let* ((root (my/git--panel-root))
+         (data (my/git--status root)))
+    (when (or (plist-get data :staged) (plist-get data :changes))
+      (user-error "Commit or stash your changes first (z)"))
+    (when (y-or-n-p (format "Rebase %s onto %s?  Its commits are rewritten on top. "
+                            (plist-get data :branch) onto))
+      (my/git--async root (format "Rebasing onto %s…" onto) (list "rebase" onto)
+                     (lambda (ok) (unless ok (my/git--stopped-for-conflicts root))))
+      (my/git--revert-after root))))
+
+(defun my/git-continue ()
+  "Carry on with the merge, rebase, cherry-pick or revert once conflicts
+are resolved.  A merge takes the message box's text when there is one."
+  (interactive)
+  (let* ((root (my/git--panel-root))
+         (default-directory root)
+         (data (my/git--status root))
+         (op (or (plist-get data :op) (user-error "No merge or rebase going on")))
+         (kind (plist-get op :kind))
+         (verb (car (my/git--op-words op))))
+    (when-let ((left (plist-get data :conflicts)))
+      (user-error "%d %s still to resolve: fix, then stage (+)" (length left)
+                  (if (cdr left) "files" "file")))
+    (if (eq kind 'merge)
+        (let* ((buffer (my/git--message-buffer root))
+               (text (with-current-buffer buffer (string-trim (buffer-string))))
+               (file (unless (string-empty-p text) (make-temp-file "commit-msg"))))
+          (when file (with-temp-file file (insert text "\n")))
+          (my/git--async root "Committing the merge…"
+                         (if file (list "commit" "-F" file) (list "commit" "--no-edit"))
+                         (lambda (ok)
+                           (when file (delete-file file))
+                           (when ok
+                             (with-current-buffer buffer (erase-buffer))
+                             (my/git--after-commit)))))
+      (my/git--async root (concat verb "…") (list (symbol-name kind) "--continue")
+                     (lambda (ok) (unless ok (my/git--stopped-for-conflicts root)))))
+    (my/git--revert-after root)))
+
+(defun my/git-skip ()
+  "In a rebase: leave out the commit that stopped it."
+  (interactive)
+  (let* ((root (my/git--panel-root))
+         (op (my/git--op root)))
+    (unless (eq (plist-get op :kind) 'rebase) (user-error "Only a rebase can skip a commit"))
+    (when (y-or-n-p "Leave this commit out of the rebase? ")
+      (my/git--async root "Rebasing…" (list "rebase" "--skip")
+                     (lambda (ok) (unless ok (my/git--stopped-for-conflicts root))))
+      (my/git--revert-after root))))
+
+(defun my/git-abort ()
+  "Give up on the merge, rebase, cherry-pick or revert: back to before it."
+  (interactive)
+  (let* ((root (my/git--panel-root))
+         (default-directory root)
+         (op (or (my/git--op root) (user-error "No merge or rebase going on")))
+         (noun (cadr (my/git--op-words op))))
+    (when (y-or-n-p (format "Abort the %s?  Everything goes back to how it was before it. " noun))
+      (my/git--do (symbol-name (plist-get op :kind)) "--abort")
+      (my/git--revert-after root)
+      (my/git--render-root root)
+      (message "%s aborted" (capitalize noun)))))
+
+(defun my/git--take (side)
+  "Resolve the conflicted file at point with SIDE: `ours' or `theirs'."
+  (let* ((entry (my/git--entry))
+         (path (plist-get entry :path))
+         (root my/git--root)
+         (default-directory root))
+    (unless (eq (get-text-property (point) 'my/git-kind) 'conflicts)
+      (user-error "Not a conflicted file"))
+    (if (eq 0 (car (my/git--call "checkout" (concat "--" (symbol-name side)) "--" path)))
+        (my/git--do "add" "--" path)
+      ;; that side deleted it
+      (my/git--do "rm" "-q" "--" path))
+    (my/git--revert-file (expand-file-name path root))
+    (my/git--render-root root)))
+
+(defun my/git-keep-current ()
+  "Resolve the conflicted file at point with the current side, whole."
+  (interactive)
+  (my/git--take 'ours))
+
+(defun my/git-take-incoming ()
+  "Resolve the conflicted file at point with the incoming side, whole."
+  (interactive)
+  (my/git--take 'theirs))
+
+(defun my/git-next-conflict ()
+  "Open the first conflicted file, at its first conflict."
+  (interactive)
+  (let* ((root (my/git--panel-root))
+         (first (or (car (plist-get (my/git--status root) :conflicts))
+                    (user-error "No conflicts left"))))
+    (my/git--open-conflict (expand-file-name (plist-get first :path) root))))
+
+(defun my/git--open-conflict (file)
+  "Open FILE in the code area with smerge-mode on, at its first conflict."
+  (unless (file-exists-p file) (user-error "That side deleted it: keep current or take incoming"))
+  (select-window (or (my/git--editor-window) (selected-window)))
+  (find-file file)
+  (require 'smerge-mode)
+  (smerge-mode 1)
+  (goto-char (point-min))
+  (ignore-errors (smerge-next))
+  (message "%s" (substitute-command-keys
+                 "Conflict: \\[smerge-keep-upper] keep current  \\[smerge-keep-lower] keep incoming  \\[smerge-keep-all] both  \\[smerge-next] next  (save, then stage it)")))
 
 ;;; branches and stashes
 ;; ---------------------------------------------------------------------
@@ -1319,6 +1689,7 @@ Nothing staged: offers to commit every change.  No message yet: opens the box."
   (interactive)
   (message (concat "RET diff  o open  s/u stage/unstage  x discard  S/U all  TAB fold  "
                    "c commit  C amend  X undo commit  P push  F pull  f fetch  "
+                   "m merge  r rebase  A abort  "
                    "b branch  B new  z stash  Z pop  g refresh  $ output  q close")))
 
 ;;; the panel's title-bar buttons
@@ -1360,6 +1731,9 @@ Nothing staged: offers to commit every change.  No message yet: opens the box."
     "f" #'my/git-fetch
     "b" #'my/git-switch-branch
     "B" #'my/git-new-branch
+    "m" #'my/git-merge
+    "r" #'my/git-rebase
+    "A" #'my/git-abort
     "z" #'my/git-stash
     "Z" #'my/git-stash-pop
     "I" #'my/git-init
