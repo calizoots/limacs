@@ -14,7 +14,9 @@
 ;;
 ;; Keys
 ;; ---------------------------------------------------------------------
-;;   SPC m h   noise control: pick a mode with one key (h: headphones)
+;;   SPC m h   the AirPods menu: noise control, microphone, sound
+;;   SPC m i   choose the microphone (the AirPods' one switches them to
+;;             headset, call quality; any other back to music quality)
 ;;   N         on the music page: next mode (like squeezing the stem)
 
 (require 'cl-lib)
@@ -252,6 +254,119 @@
          (next (or (cadr (memq now my/airpods-cycle)) (car my/airpods-cycle))))
     (my/airpods-set-mode next)))
 
+;;; the microphone: yours, or the AirPods' when you walk away
+;; ---------------------------------------------------------------------
+;; AirPods have two profiles: music (AAC, sound only) and headset (their
+;; mic works, the sound drops to call quality).  Picking their mic
+;; switches to headset; picking any other one switches back to music.
+
+(defvar my/audio--mic-before nil "The default mic before the AirPods' took over.")
+
+(defun my/audio--pactl (&rest args)
+  "Run pactl with ARGS; its output, or nil when it fails."
+  (with-temp-buffer
+    ;; stderr apart: pactl warns there (a ’ in a device name) mid-JSON
+    (when (ignore-errors (zerop (apply #'call-process "pactl" nil (list t nil) nil args)))
+      (buffer-string))))
+
+(defun my/audio-mics ()
+  "Microphones to choose from: a list of (NAME . LABEL), monitors left out."
+  (let ((json (my/audio--pactl "-f" "json" "list" "sources")))
+    (delq nil
+          (mapcar (lambda (source)
+                    (let* ((name (alist-get 'name source))
+                           (props (alist-get 'properties source))
+                           (desc (alist-get 'description source)))
+                      (unless (or (equal (alist-get 'device.class props) "monitor")
+                                  (string-suffix-p ".monitor" name))
+                        (cons name
+                              (cond ((string-prefix-p "bluez_input." name)
+                                     (format "%s (call quality while it's on)"
+                                             (or (plist-get my/airpods--state :name) "AirPods")))
+                                    ((equal name "easyeffects_source") "Easy Effects (your mic, cleaned up)")
+                                    ((and (stringp desc) (not (equal desc "(null)"))) desc)
+                                    (t name))))))
+                  (and json (ignore-errors
+                              (json-parse-string json :object-type 'alist :array-type 'list
+                                                 :null-object nil :false-object nil)))))))
+
+(defun my/audio-mic ()
+  "The default microphone's name."
+  (when-let ((out (my/audio--pactl "get-default-source")))
+    (string-trim out)))
+
+(defun my/audio--airpods-card ()
+  (when-let ((address (plist-get my/airpods--state :address)))
+    (concat "bluez_card." (replace-regexp-in-string ":" "_" address))))
+
+(defun my/audio-use-mic (name)
+  "Make NAME the microphone (the AirPods' switches them to headset)."
+  (let ((card (my/audio--airpods-card))
+        (airpods (string-prefix-p "bluez_input." name)))
+    (when card
+      (if airpods
+          (progn
+            (unless (string-prefix-p "bluez_input." (or (my/audio-mic) ""))
+              (setq my/audio--mic-before (my/audio-mic)))
+            (my/audio--pactl "set-card-profile" card "headset-head-unit"))
+        ;; music quality again
+        (my/audio--pactl "set-card-profile" card "a2dp-sink")))
+    (my/audio--pactl "set-default-source" name)
+    (message "Microphone: %s" (or (cdr (assoc name (my/audio-mics))) name))
+    (my/airpods--changed)))
+
+(defun my/audio-pick-mic ()
+  "Choose the microphone."
+  (interactive)
+  (let* ((mics (my/audio-mics))
+         (now (my/audio-mic))
+         (entries (mapcar (lambda (mic)
+                            (cons (concat (my/airpods--icon "nf-md-microphone"
+                                                            (if (equal (car mic) now) 'success 'shadow))
+                                          "  " (cdr mic)
+                                          (if (equal (car mic) now)
+                                              (propertize "   now" 'face 'completions-annotations)
+                                            ""))
+                                  (car mic)))
+                          mics))
+         (pick (lambda ()
+                 (interactive)
+                 (let ((choice (completing-read "Microphone: " entries nil t)))
+                   (my/audio-use-mic (cdr (assoc choice entries)))))))
+    (unless mics (user-error "No microphones found (is PipeWire running?)"))
+    (if (fboundp 'my/with-vertico) (my/with-vertico pick) (funcall pick))))
+
+(defun my/audio-mic-back ()
+  "Back to the mic you had before the AirPods'."
+  (interactive)
+  (my/audio-use-mic (or my/audio--mic-before
+                        (car (seq-find (lambda (m) (not (string-prefix-p "bluez_input." (car m))))
+                                       (my/audio-mics)))
+                        (user-error "No other microphone"))))
+
+(defun my/airpods--mic-entries ()
+  "The AirPods menu's microphone lines."
+  (let* ((now (or (my/audio-mic) ""))
+         (on (string-prefix-p "bluez_input." now))
+         (airpods (seq-find (lambda (m) (string-prefix-p "bluez_input." (car m))) (my/audio-mics))))
+    (delq nil
+          (list (if on
+                    (cons (concat (my/airpods--icon "nf-md-microphone" 'success)
+                                  "  Microphone: back to "
+                                  (or (cdr (assoc my/audio--mic-before (my/audio-mics))) "your mic")
+                                  (propertize "   music quality again" 'face 'completions-annotations))
+                          #'my/audio-mic-back)
+                  (and airpods
+                       (cons (concat (my/airpods--icon "nf-md-microphone_outline" 'shadow)
+                                     "  Microphone: the AirPods'"
+                                     (propertize "   for when you walk away (call quality)"
+                                                 'face 'completions-annotations))
+                             (lambda () (my/audio-use-mic (car airpods))))))
+                (cons (concat (my/airpods--icon "nf-md-microphone" 'shadow) "  Microphone: choose…")
+                      #'my/audio-pick-mic)))))
+
+(add-hook 'my/airpods-menu-functions #'my/airpods--mic-entries)
+
 ;;; what the music page shows
 ;; ---------------------------------------------------------------------
 
@@ -276,11 +391,13 @@
 
 (with-eval-after-load 'evil
   (evil-define-key 'normal 'global (kbd "<leader>mh") #'my/airpods-menu)
+  (evil-define-key 'normal 'global (kbd "<leader>mi") #'my/audio-pick-mic)
   (with-eval-after-load 'my-music
     (evil-define-key 'normal my/music-mode-map "N" #'my/airpods-next-mode)))
 
 (with-eval-after-load 'which-key
-  (which-key-add-key-based-replacements "SPC m h" "AirPods noise control"))
+  (which-key-add-key-based-replacements "SPC m h" "AirPods")
+  (which-key-add-key-based-replacements "SPC m i" "microphone"))
 
 (provide 'my-airpods)
 

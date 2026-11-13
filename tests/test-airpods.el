@@ -94,6 +94,39 @@ for line in sys.stdin:
       (my/airpods--battery-warnings)
       (should-not (alist-get 'left my/airpods--warned)))))
 
+(ert-deftest airpods/their-mic-switches-to-headset-and-back ()
+  (let* ((my/airpods--state (list :name "Blut's AirPods" :address "1C:77:54:67:15:46"))
+         (my/audio--mic-before nil)
+         (default "easyeffects_source")
+         (calls '())
+         (sources "[{\"name\":\"alsa_input.usb-K66\",\"description\":\"K66 Analog Stereo\",\"properties\":{\"device.class\":\"sound\"}},
+                    {\"name\":\"easyeffects_source\",\"description\":\"Easy Effects Source\",\"properties\":{}},
+                    {\"name\":\"bluez_output.1C_77_54_67_15_46.1.monitor\",\"description\":\"(null)\",\"properties\":{\"device.class\":\"monitor\"}},
+                    {\"name\":\"bluez_input.1C:77:54:67:15:46\",\"description\":\"(null)\",\"properties\":{}}]")
+         (inhibit-message t))
+    (cl-letf (((symbol-function 'my/audio--pactl)
+               (lambda (&rest args)
+                 (push args calls)
+                 (pcase args
+                   ('("-f" "json" "list" "sources") sources)
+                   ('("get-default-source") (concat default "\n"))
+                   (`("set-default-source" ,name) (setq default name) ""))))
+              ((symbol-function 'my/music-page-refresh) #'ignore))
+      ;; monitors aren't microphones; each has a plain name
+      (should (equal (mapcar #'cdr (my/audio-mics))
+                     '("K66 Analog Stereo" "Easy Effects (your mic, cleaned up)"
+                       "Blut's AirPods (call quality while it's on)")))
+      ;; walk away: the AirPods' mic, headset profile first
+      (my/audio-use-mic "bluez_input.1C:77:54:67:15:46")
+      (should (member '("set-card-profile" "bluez_card.1C_77_54_67_15_46" "headset-head-unit") calls))
+      (should (equal default "bluez_input.1C:77:54:67:15:46"))
+      (should (equal my/audio--mic-before "easyeffects_source"))
+      ;; back: music quality, and the mic you had
+      (setq calls nil)
+      (my/audio-mic-back)
+      (should (member '("set-card-profile" "bluez_card.1C_77_54_67_15_46" "a2dp-sink") calls))
+      (should (equal default "easyeffects_source")))))
+
 (ert-deftest airpods/found-among-connected-devices ()
   (cl-letf (((symbol-function 'call-process)
              (lambda (&rest _)
