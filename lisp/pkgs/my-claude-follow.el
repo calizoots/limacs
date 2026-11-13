@@ -13,10 +13,16 @@
 ;; in the echo area.
 ;;
 ;; How it hears about edits: Claude started from Emacs gets an extra
-;; settings file (--settings) with a hook that, after each Edit, Write
-;; or MultiEdit, drops what it did in a folder this Emacs watches.  Your
-;; own Claude settings aren't touched, and Claude started elsewhere
-;; doesn't have the hook.  A Claude already running needs a restart.
+;; settings file (--settings) with a hook that, after each Edit, Write,
+;; MultiEdit or shell command, drops what it did in a folder this Emacs
+;; watches.  Your own Claude settings aren't touched, and Claude started
+;; elsewhere doesn't have the hook.  A Claude already running needs a
+;; restart.
+;;
+;; What changed: an edit's new text is found in the file; otherwise (a
+;; whole file written, or a shell command: sed, a script, a formatter,
+;; whose changed files git status names) it's what differs from the
+;; text the buffer had, or failing that git's diff of the file.
 ;;
 ;; Keys
 ;; ---------------------------------------------------------------------
@@ -63,7 +69,12 @@
   "The shell command Claude runs after an edit: its input, into the spool.
 Written to a .tmp name and moved, so Emacs never reads half a file."
   (let ((dir (shell-quote-argument (directory-file-name my/claude-follow--spool))))
-    (format "f=%s/$(date +%%s%%N)-$$; cat > \"$f.tmp\" && mv \"$f.tmp\" \"$f.json\"; exit 0" dir)))
+    ;; nothing while following is off (no on file): no notes pile up
+    (format "d=%s; [ -e \"$d/on\" ] || exit 0; f=$d/$(date +%%s%%N)-$$; cat > \"$f.tmp\" && mv \"$f.tmp\" \"$f.json\"; exit 0"
+            dir)))
+
+(defun my/claude-follow--on-file ()
+  (expand-file-name "on" my/claude-follow--spool))
 
 (defun my/claude-follow--write-settings ()
   "Make the spool and the settings file that points Claude's hook at it."
@@ -73,7 +84,7 @@ Written to a .tmp name and moved, so Emacs never reads half a file."
     (insert (json-encode
              `((hooks
                 (PostToolUse
-                 . [((matcher . "Edit|Write|MultiEdit|NotebookEdit")
+                 . [((matcher . "Edit|Write|MultiEdit|NotebookEdit|Bash")
                      (hooks . [((type . "command")
                                 (command . ,(my/claude-follow--hook-command)))]))])))))))
 
@@ -110,19 +121,52 @@ Written to a .tmp name and moved, so Emacs never reads half a file."
                                 :null-object nil :false-object nil)))
     (ignore-errors (delete-file file))))
 
-(defun my/claude-follow--edit (event)
-  "What to show for one hook EVENT: (FILE . NEW-TEXTS), NEW-TEXTS being
-the strings it put in (t: the whole file was written)."
+(defvar my/claude-follow--seen (make-hash-table :test #'equal)
+  "File -> its modification time when last shown, so a command that
+didn't touch it again doesn't bring it back.")
+
+(defvar my/claude-follow-command-window 20
+  "After a shell command, files changed in the last this many seconds
+count as its doing.")
+
+(defun my/claude-follow--changed-files (dir)
+  "Files in DIR's git repository changed in the last few seconds (by a
+shell command: sed, a script, a formatter) and not shown since."
+  (let ((default-directory (file-name-as-directory dir))
+        (now (float-time))
+        (files '()))
+    (with-temp-buffer
+      (when (zerop (call-process "git" nil t nil "status" "--porcelain=v1" "-z"
+                                 "--untracked-files=all"))
+        (let ((root (string-trim (shell-command-to-string "git rev-parse --show-toplevel"))))
+          (dolist (entry (split-string (buffer-string) "\0" t))
+            (when (> (length entry) 3)
+              (let* ((file (expand-file-name (substring entry 3) root))
+                     (mtime (and (file-regular-p file)
+                                 (float-time (file-attribute-modification-time
+                                              (file-attributes file))))))
+                (when (and mtime (< (- now mtime) my/claude-follow-command-window)
+                           (not (equal (gethash file my/claude-follow--seen) mtime)))
+                  (push file files))))))))
+    (nreverse files)))
+
+(defun my/claude-follow--edits (event)
+  "What to show for one hook EVENT: a list of (FILE . NEW-TEXTS),
+NEW-TEXTS being the strings it put in, or `diff' (find what changed)."
   (let* ((input (alist-get 'tool_input event))
          (file (alist-get 'file_path input))
          (tool (alist-get 'tool_name event)))
-    (when (stringp file)
-      (cons file
-            (pcase tool
-              ("Edit" (list (alist-get 'new_string input)))
-              ("MultiEdit" (mapcar (lambda (e) (alist-get 'new_string e)) (alist-get 'edits input)))
-              ("Write" t)
-              (_ nil))))))
+    (if (equal tool "Bash")
+        (when-let ((dir (alist-get 'cwd event)))
+          (when (file-directory-p dir)
+            (mapcar (lambda (f) (cons f 'diff)) (my/claude-follow--changed-files dir))))
+      (when (stringp file)
+        (list (cons file
+                    (pcase tool
+                      ("Edit" (list (alist-get 'new_string input)))
+                      ("MultiEdit" (mapcar (lambda (e) (alist-get 'new_string e))
+                                           (alist-get 'edits input)))
+                      (_ 'diff))))))))
 
 (defun my/claude-follow--spooled (event)
   "file-notify callback: an edit landed in the spool."
@@ -131,10 +175,9 @@ the strings it put in (t: the whole file was written)."
      (let ((file (if (eq (nth 1 event) 'renamed) (car rest) file)))
        (when (and (stringp file) (string-suffix-p ".json" file) (file-exists-p file))
          (when-let* ((data (my/claude-follow--read file))
-                     (edit (my/claude-follow--edit data)))
-           (when my/claude-follow-mode
-             (setq my/claude-follow--queue (append my/claude-follow--queue (list edit)))
-             (unless my/claude-follow--timer (my/claude-follow--next)))))))))
+                     (edits (and my/claude-follow-mode (my/claude-follow--edits data))))
+           (setq my/claude-follow--queue (append my/claude-follow--queue edits))
+           (unless my/claude-follow--timer (my/claude-follow--next))))))))
 
 (defvar my/claude-follow--poll-timer nil
   "Looks in the spool every second when the folder can't be watched.")
@@ -182,19 +225,66 @@ panel's own window (Claude popped out)."
           (revert-buffer t t t))))
     buffer))
 
-(defun my/claude-follow--regions (buffer texts)
-  "Where in BUFFER each of TEXTS is now: a list of (BEG . END)."
+(defun my/claude-follow--diff-region (old)
+  "Where the current buffer differs from OLD (its text before): (BEG . END),
+or nil when they're the same."
+  (let* ((new (buffer-substring-no-properties (point-min) (point-max)))
+         (same (compare-strings old nil nil new nil nil)))
+    (unless (eq same t)
+      (let* ((prefix (1- (abs same)))
+             (o (length old)) (n (length new))
+             (suffix 0))
+        (while (and (< suffix (- (min o n) prefix))
+                    (eq (aref old (- o suffix 1)) (aref new (- n suffix 1))))
+          (setq suffix (1+ suffix)))
+        (let ((beg (+ (point-min) prefix))
+              (end (+ (point-min) (- n suffix))))
+          ;; only deleted: light the line it was taken from
+          (if (> end beg)
+              (cons beg end)
+            (save-excursion
+              (goto-char beg)
+              (cons (line-beginning-position) (min (point-max) (1+ (line-end-position)))))))))))
+
+(defun my/claude-follow--git-regions (file)
+  "FILE's changed lines by git (its uncommitted changes): (BEG . END)s."
+  (let ((default-directory (file-name-directory file))
+        (lines '()))
+    (with-temp-buffer
+      (when (zerop (call-process "git" nil t nil "diff" "-U0" "--no-color" "--"
+                                 (file-name-nondirectory file)))
+        (goto-char (point-min))
+        (while (re-search-forward "^@@ -[0-9,]+ \\+\\([0-9]+\\)\\(?:,\\([0-9]+\\)\\)? @@" nil t)
+          (push (cons (string-to-number (match-string 1))
+                      (if (match-string 2) (string-to-number (match-string 2)) 1))
+                lines))))
+    (save-excursion
+      (delq nil
+            (mapcar (pcase-lambda (`(,line . ,count))
+                      (goto-char (point-min))
+                      (forward-line (1- (max line 1)))
+                      (let ((beg (point)))
+                        (forward-line (max count 1))
+                        (and (> (point) beg) (cons beg (point)))))
+                    (nreverse lines))))))
+
+(defun my/claude-follow--regions (buffer texts old)
+  "Where in BUFFER each of TEXTS is now: a list of (BEG . END).  When
+TEXTS is `diff' or none of them is found: what differs from OLD (the
+text before, if the file was open), else what git says changed."
   (with-current-buffer buffer
-    (if (eq texts t)
-        (list (cons (point-min) (point-max)))
-      (save-excursion
-        (delq nil
-              (mapcar (lambda (text)
-                        (when (and (stringp text) (not (string-empty-p text)))
-                          (goto-char (point-min))
-                          (when (search-forward text nil t)
-                            (cons (match-beginning 0) (match-end 0)))))
-                      texts))))))
+    (or (and (listp texts)
+             (save-excursion
+               (delq nil
+                     (mapcar (lambda (text)
+                               (when (and (stringp text) (not (string-empty-p text)))
+                                 (goto-char (point-min))
+                                 (when (search-forward text nil t)
+                                   (cons (match-beginning 0) (match-end 0)))))
+                             texts))))
+        (let ((region (and old (my/claude-follow--diff-region old))))
+          (and region (list region)))
+        (and buffer-file-name (my/claude-follow--git-regions buffer-file-name)))))
 
 (defun my/claude-follow--unlight ()
   (mapc #'delete-overlay my/claude-follow--overlays)
@@ -212,8 +302,13 @@ panel's own window (Claude popped out)."
   "Bring EDIT into view and light it up."
   (pcase-let* ((`(,file . ,texts) edit))
     (when (file-readable-p file)
-      (let* ((buffer (my/claude-follow--fresh-buffer file))
-             (regions (my/claude-follow--regions buffer texts))
+      (let* ((open (get-file-buffer file))
+             ;; its text before, while it's still the old one
+             (old (and open (not (verify-visited-file-modtime open))
+                       (with-current-buffer open
+                         (buffer-substring-no-properties (point-min) (point-max)))))
+             (buffer (my/claude-follow--fresh-buffer file))
+             (regions (my/claude-follow--regions buffer texts old))
              (frame (my/claude-follow--frame))
              (code (my/claude-follow--code-window frame))
              (shown (get-buffer-window buffer frame))
@@ -222,6 +317,8 @@ panel's own window (Claude popped out)."
                         (eq frame (selected-frame))
                         (not (eq (window-buffer code) buffer))))
              (window (or shown (and (not busy) code))))
+        (puthash file (float-time (file-attribute-modification-time (file-attributes file)))
+                 my/claude-follow--seen)
         (my/claude-follow--light buffer regions)
         (if (not window)
             (message "Claude edited %s" (file-relative-name file))
@@ -265,6 +362,7 @@ panel's own window (Claude popped out)."
       (progn
         (my/claude-follow--write-settings)
         (my/claude-follow--drain)
+        (with-temp-file (my/claude-follow--on-file))   ; the hook writes now
         (unless (or my/claude-follow--watch my/claude-follow--poll-timer)
           (setq my/claude-follow--watch
                 (ignore-errors (file-notify-add-watch my/claude-follow--spool '(change)
@@ -280,7 +378,9 @@ panel's own window (Claude popped out)."
     (when my/claude-follow--timer (cancel-timer my/claude-follow--timer))
     (setq my/claude-follow--timer nil
           my/claude-follow--queue nil)
-    (my/claude-follow--unlight))
+    (my/claude-follow--unlight)
+    (ignore-errors (delete-file (my/claude-follow--on-file)))
+    (my/claude-follow--drain))
   ;; the eye on Claude's title bar
   (when (fboundp 'my/panel-decorate)
     (dolist (frame (frame-list))
