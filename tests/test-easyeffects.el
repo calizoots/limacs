@@ -36,19 +36,18 @@
    (my/ee--set "gaterc" "[sie][Gate#0]" "bypass" "true")
    (should (equal (my/ee--get "gaterc" "[sie][Gate#0]" "bypass") "true"))))
 
-(ert-deftest easyeffects/voice-isolation-levels ()
+(ert-deftest easyeffects/voice-isolation-is-only-read ()
   (my-test-with-ee-db
-   (let ((inhibit-message t))
-     (should (eq (my/ee-isolation) 'both))         ; neither bypassed: both on
-     (my/ee-set-isolation 'strong)
-     (should (eq (my/ee-isolation) 'strong))
-     (should (equal (my/ee--get "rnnoiserc" "[sie][RNNoise#0]" "bypass") "true"))
-     (should (equal (my/ee--get "rnnoiserc" "[sie][RNNoise#0]" "release") "40"))   ; kept
-     (my/ee-set-isolation 'off)
-     (should (eq (my/ee-isolation) 'off))
-     (my/ee-set-isolation 'light)
-     (should (eq (my/ee-isolation) 'light))
-     (should (= restarts 3)))))
+   ;; both in the chain, neither bypassed
+   (should (eq (my/ee-isolation) 'both))
+   ;; bypassed in EasyEffects, or not in the chain at all
+   (my/ee--set "rnnoiserc" "[sie][RNNoise#0]" "bypass" "true")
+   (should (eq (my/ee-isolation) 'strong))
+   (my/ee--set "easyeffectsrc" "[StreamInputs]" "plugins" "rnnoise#0,equalizer#0")
+   (should (eq (my/ee-isolation) 'off))
+   ;; and nothing here can change your plugins
+   (should-not (fboundp 'my/ee-set-isolation))
+   (should (= restarts 0))))
 
 (ert-deftest easyeffects/its-mic-and-a-restart-only-when-it-changes ()
   (my-test-with-ee-db

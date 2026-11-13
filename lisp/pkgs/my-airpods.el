@@ -469,16 +469,7 @@ the AirPods' goes to apps as it is (see `my/airpods-mic-through-ee')."
                                                  'face 'completions-annotations))
                              (lambda () (my/audio-use-mic (car airpods))))))
                 (cons (concat (my/airpods--icon "nf-md-microphone" 'shadow) "  Microphone: choose…")
-                      #'my/audio-pick-mic)
-                (and (my/audio-through-ee-p)
-                     (cons (concat (my/airpods--icon "nf-md-account_voice" 'shadow)
-                                   "  Voice isolation: "
-                                   (nth 1 (assq (my/ee-isolation) my/ee-isolation-levels)) "…"
-                                   (propertize "   EasyEffects, how much isn't you it takes out"
-                                               'face 'completions-annotations))
-                           #'my/ee-pick-isolation))))))
-
-(declare-function my/ee-pick-isolation "my-easyeffects")
+                      #'my/audio-pick-mic)))))
 
 (add-hook 'my/airpods-menu-functions #'my/airpods--mic-entries)
 
@@ -681,18 +672,18 @@ section each.  Add yours, drop or reorder them.")
                               (equal (car mic) now))))))
 
 (declare-function my/ee-isolation "my-easyeffects")
-(declare-function my/ee-set-isolation "my-easyeffects")
 (defvar my/ee-isolation-levels)
 
 (defun my/airpods-page--isolation ()
-  "Voice isolation (EasyEffects), when your mic goes through it."
+  "Which voice isolation EasyEffects has on: shown only, your plugins are
+set in EasyEffects."
   (when (my/audio-through-ee-p)
-    (my/airpods-page--heading "Voice isolation  (EasyEffects restarts: a second of quiet)")
-    (let ((now (my/ee-isolation)))
-      (pcase-dolist (`(,level ,label ,what) my/ee-isolation-levels)
-        (my/airpods-page--row (concat (capitalize label) (propertize (concat "   " what) 'face 'shadow))
-                              (lambda () (my/ee-set-isolation level))
-                              (eq level now))))))
+    (let ((now (assq (my/ee-isolation) my/ee-isolation-levels)))
+      (insert "\n  " (propertize "Voice isolation  " 'face 'bold)
+              (propertize (concat (nth 1 now) (if (eq (car now) 'off) "" " on")
+                                  "   (your EasyEffects plugins)")
+                          'face 'shadow)
+              "\n"))))
 
 (defconst my/airpods-mic-sides
   '((auto  "automatic" "whichever bud is in your ear")
