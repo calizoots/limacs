@@ -103,33 +103,44 @@
 ;;; changing it: written, then EasyEffects restarted
 ;; ---------------------------------------------------------------------
 
-(defun my/ee--quit-and-wait ()
-  "Quit EasyEffects (it saves its settings) and wait until it's gone."
-  (when (my/ee-running-p)
-    (call-process "easyeffects" nil 0 nil "--quit")
-    (let ((end (+ (float-time) 6)))
-      (while (and (my/ee-running-p) (< (float-time) end))
-        (sleep-for 0.1)))))
+(defun my/ee--quit-and-wait (then)
+  "Quit EasyEffects (it saves its settings), then call THEN once it's gone.
+Waits on a timer, not in a loop: it can take seconds to quit, and Emacs
+must keep drawing meanwhile (a loop here froze it on a blank window)."
+  (if (not (my/ee-running-p))
+      (funcall then)
+    (call-process "timeout" nil 0 nil "5" "easyeffects" "--quit")
+    (let ((end (+ (float-time) 12))
+          (timer nil))
+      (setq timer (run-at-time 0.2 0.2
+                               (lambda ()
+                                 (when (or (not (my/ee-running-p)) (> (float-time) end))
+                                   (cancel-timer timer)
+                                   (funcall then))))))))
 
 (defun my/ee--start ()
   "Start EasyEffects hidden, on its own (not a child of Emacs)."
   (call-process "setsid" nil 0 nil "-f" "easyeffects" "--hide-window"))
 
-(defun my/ee-apply (changes)
+(defun my/ee-apply (changes &optional done)
   "Write CHANGES, a list of (FILE SECTION KEY VALUE), and (re)start EasyEffects
-(your mic always goes through it)."
+\(your mic always goes through it); then call DONE.  Returns at once."
   ;; after it quits: it writes its settings on the way out
-  (my/ee--quit-and-wait)
-  (pcase-dolist (`(,file ,section ,key ,value) changes)
-    (my/ee--set file section key value))
-  (my/ee--start))
+  (my/ee--quit-and-wait
+   (lambda ()
+     (pcase-dolist (`(,file ,section ,key ,value) changes)
+       (my/ee--set file section key value))
+     (my/ee--start)
+     (when done (funcall done)))))
 
 (defun my/ee-set-input (name)
   "Have EasyEffects listen to the mic NAME (started if it isn't running)."
   (if (equal name (my/ee-input))
       (unless (my/ee-running-p) (my/ee--start))
+    (message "EasyEffects: switching to that mic…")
     (my/ee-apply `(("easyeffectsrc" "[StreamInputs]" "inputDevice" ,name)
-                   ("easyeffectsrc" "[StreamInputs]" "useDefaultInputDevice" "false")))))
+                   ("easyeffectsrc" "[StreamInputs]" "useDefaultInputDevice" "false"))
+                 (lambda () (message "EasyEffects: listening to the new mic")))))
 
 (provide 'my-easyeffects)
 

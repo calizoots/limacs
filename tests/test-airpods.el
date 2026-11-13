@@ -100,18 +100,34 @@ for line in sys.stdin:
          (my/audio--mic-before nil)
          (default "easyeffects_source")
          (calls '())
-         (sources "[{\"name\":\"alsa_input.usb-K66\",\"description\":\"K66 Analog Stereo\",\"properties\":{\"device.class\":\"sound\"}},
-                    {\"name\":\"easyeffects_source\",\"description\":\"Easy Effects Source\",\"properties\":{}},
-                    {\"name\":\"bluez_output.1C_77_54_67_15_46.1.monitor\",\"description\":\"(null)\",\"properties\":{\"device.class\":\"monitor\"}},
-                    {\"name\":\"bluez_input.1C:77:54:67:15:46\",\"description\":\"(null)\",\"properties\":{}}]")
+         (sources "[{\"index\":58,\"name\":\"alsa_input.usb-K66\",\"description\":\"K66 Analog Stereo\",\"properties\":{\"device.class\":\"sound\"}},
+                    {\"index\":5197,\"name\":\"easyeffects_source\",\"description\":\"Easy Effects Source\",\"properties\":{}},
+                    {\"index\":7,\"name\":\"bluez_output.1C_77_54_67_15_46.1.monitor\",\"description\":\"(null)\",\"properties\":{\"device.class\":\"monitor\"}},
+                    {\"index\":3265,\"name\":\"bluez_input.1C:77:54:67:15:46\",\"description\":\"(null)\",\"properties\":{}}]")
+         ;; Chrome in a call, pinned to EasyEffects' output; a visualizer
+         ;; on a speaker; EasyEffects' own stream
+         (chrome-on 5197)
+         (recordings (lambda ()
+                       (format "[{\"index\":1461,\"source\":%d,\"properties\":{\"application.name\":\"Google Chrome input\"}},
+                                 {\"index\":1500,\"source\":7,\"properties\":{\"application.name\":\"visualizer\"}},
+                                 {\"index\":1600,\"source\":58,\"properties\":{\"application.id\":\"com.github.wwmm.easyeffects\"}}]"
+                               chrome-on)))
+         (moved '())
          (inhibit-message t))
     (cl-letf (((symbol-function 'my/audio--pactl)
                (lambda (&rest args)
                  (push args calls)
                  (pcase args
                    ('("-f" "json" "list" "sources") sources)
+                   ('("-f" "json" "list" "source-outputs") (funcall recordings))
                    ('("get-default-source") (concat default "\n"))
-                   (`("set-default-source" ,name) (setq default name) ""))))
+                   (`("set-default-source" ,name) (setq default name) "")
+                   (`("move-source-output" ,id ,name)
+                    (push (cons id name) moved)
+                    (when (equal id "1461")
+                      (setq chrome-on (pcase name ("bluez_input.1C:77:54:67:15:46" 3265)
+                                        ("easyeffects_source" 5197) (_ 58))))
+                    ""))))
               ((symbol-function 'my/music-page-refresh) #'ignore))
       ;; monitors aren't microphones, nor is EasyEffects' own output
       (should (equal (mapcar #'cdr (my/audio-mic-choices))
@@ -128,12 +144,15 @@ for line in sys.stdin:
           (should (equal default "bluez_input.1C:77:54:67:15:46"))
           (should (equal ee-input "alsa_input.usb-K66"))
           (should (equal my/audio--mic-before "alsa_input.usb-K66"))
-          ;; back: music quality, EasyEffects on the K66 again
-          (setq calls nil)
+          ;; the call going on moves too; the visualizer and EasyEffects don't
+          (should (equal moved '(("1461" . "bluez_input.1C:77:54:67:15:46"))))
+          ;; back: music quality, EasyEffects on the K66 again, the call with it
+          (setq calls nil moved nil)
           (my/audio-mic-back)
           (should (member '("set-card-profile" "bluez_card.1C_77_54_67_15_46" "a2dp-sink") calls))
           (should (equal ee-input "alsa_input.usb-K66"))
-          (should (equal default "easyeffects_source"))))
+          (should (equal default "easyeffects_source"))
+          (should (equal moved '(("1461" . "easyeffects_source"))))))
       ;; no EasyEffects: the mic itself becomes the default
       (cl-letf (((symbol-function 'my/audio-through-ee-p) #'ignore))
         (my/audio-use-mic "alsa_input.usb-K66")

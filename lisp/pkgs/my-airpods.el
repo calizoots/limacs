@@ -189,8 +189,10 @@ and :mic (their mic is the one in use).")
 (defun my/airpods--find (&optional which)
   "The connected AirPods (WHICH \"Paired\": any paired) as (ADDRESS . NAME), or nil."
   (with-temp-buffer
-    (when (ignore-errors (zerop (call-process "bluetoothctl" nil (list t nil) nil
-                                              "devices" (or which "Connected"))))
+    ;; bluetoothctl waits forever when bluetoothd doesn't answer: 3 seconds,
+    ;; or Emacs freezes (a blank window)
+    (when (ignore-errors (zerop (call-process "timeout" nil (list t nil) nil
+                                              "3" "bluetoothctl" "devices" (or which "Connected"))))
       (goto-char (point-min))
       (catch 'found
         (while (re-search-forward "^Device \\([0-9A-F:]\\{17\\}\\) \\(.*\\)$" nil t)
@@ -239,7 +241,8 @@ and :mic (their mic is the one in use).")
     (run-at-time 2 nil #'my/airpods-check)))
 
 (when (and (not noninteractive)          ; not in batch runs (the tests)
-           (featurep 'dbus) (ignore-errors (dbus-ping :system "org.bluez")))
+           ;; half a second at most: a slow bus mustn't hold up startup
+           (featurep 'dbus) (ignore-errors (dbus-ping :system "org.bluez" 500)))
   (ignore-errors
     (dbus-register-signal :system "org.bluez" nil
                           "org.freedesktop.DBus.Properties" "PropertiesChanged"
@@ -328,8 +331,10 @@ and :mic (their mic is the one in use).")
 (defun my/audio--pactl (&rest args)
   "Run pactl with ARGS; its output, or nil when it fails."
   (with-temp-buffer
-    ;; stderr apart: pactl warns there (a ’ in a device name) mid-JSON
-    (when (ignore-errors (zerop (apply #'call-process "pactl" nil (list t nil) nil args)))
+    ;; stderr apart: pactl warns there (a ’ in a device name) mid-JSON;
+    ;; at most 3 seconds, so a stuck sound server can't freeze Emacs
+    (when (ignore-errors (zerop (apply #'call-process "timeout" nil (list t nil) nil
+                                       "3" "pactl" args)))
       (buffer-string))))
 
 (defun my/audio-mics ()
@@ -352,6 +357,28 @@ and :mic (their mic is the one in use).")
                   (and json (ignore-errors
                               (json-parse-string json :object-type 'alist :array-type 'list
                                                  :null-object nil :false-object nil)))))))
+
+(defun my/audio--json (&rest args)
+  "pactl -f json ARGS, parsed (a list of alists), or nil."
+  (when-let ((json (apply #'my/audio--pactl "-f" "json" args)))
+    (ignore-errors (json-parse-string json :object-type 'alist :array-type 'list
+                                      :null-object nil :false-object nil))))
+
+(defun my/audio--move-recordings (name)
+  "Move what apps are recording now onto mic NAME.
+Changing the default only reaches new recordings: an app already
+recording (a call, Chrome) stays pinned to its mic otherwise.  Left alone:
+EasyEffects' own streams, and anything recording a speaker (a monitor)."
+  (let ((names (mapcar (lambda (s) (cons (alist-get 'index s) (alist-get 'name s)))
+                       (my/audio--json "list" "sources"))))
+    (dolist (out (my/audio--json "list" "source-outputs"))
+      (let* ((props (alist-get 'properties out))
+             (from (cdr (assq (alist-get 'source out) names))))
+        (unless (or (equal from name)
+                    (and from (string-suffix-p ".monitor" from))
+                    (equal (alist-get 'application.id props) "com.github.wwmm.easyeffects")
+                    (string-prefix-p "ee_" (or (alist-get 'node.name props) "")))
+          (my/audio--pactl "move-source-output" (number-to-string (alist-get 'index out)) name))))))
 
 (defun my/audio-mic ()
   "The default microphone's name."
@@ -405,12 +432,13 @@ the AirPods' goes to apps as it is (see `my/airpods-mic-through-ee')."
             (my/audio--pactl "set-card-profile" card "headset-head-unit"))
         ;; music quality again
         (my/audio--pactl "set-card-profile" card "a2dp-sink")))
-    (if (not ee)
-        (my/audio--pactl "set-default-source" name)
-      (my/ee-set-input name)
-      ;; apps record what EasyEffects puts out
-      (unless (equal (my/audio-mic) "easyeffects_source")
-        (my/audio--pactl "set-default-source" "easyeffects_source")))
+    (let ((apps-record (if ee "easyeffects_source" name)))
+      (when ee (my/ee-set-input name))
+      ;; new recordings, and the ones going now (a call doesn't follow
+      ;; the default by itself)
+      (unless (equal (my/audio-mic) apps-record)
+        (my/audio--pactl "set-default-source" apps-record))
+      (my/audio--move-recordings apps-record))
     ;; the tray shows it without asking pactl on every redisplay
     (setq my/airpods--state (plist-put my/airpods--state :mic airpods))
     (message "Microphone: %s%s" (or (cdr (assoc name (my/audio-mics))) name)
@@ -578,7 +606,7 @@ connected), `connected' only while they are, nil never.")
   (when-let ((known my/airpods--known))
     (setq my/airpods--letting-go t)     ; not a drop: don't reconnect
     (my/airpods--stop)
-    (call-process "bluetoothctl" nil 0 nil "disconnect" (car known))
+    (call-process "timeout" nil 0 nil "5" "bluetoothctl" "disconnect" (car known))
     (my/airpods--changed)))
 
 ;; the page

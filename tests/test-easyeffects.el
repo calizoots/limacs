@@ -13,7 +13,7 @@
                       "[StreamInputs]\ninputDevice=alsa_input.usb-K66\nplugins=rnnoise#0,deepfilternet#0\n\n[StreamOutputs]\noutputDevice=bluez_output.1\n")
        (my-test-write dir "rnnoiserc" "[sie][RNNoise#0]\nenableVad=true\nrelease=40\n")
        (my-test-write dir "deepfilternetrc" "[sie][DeepFilterNet#0]\npostFilterBeta=0.02\n")
-       (cl-letf (((symbol-function 'my/ee--quit-and-wait) #'ignore)
+       (cl-letf (((symbol-function 'my/ee--quit-and-wait) (lambda (then) (funcall then)))
                  ((symbol-function 'my/ee--start) (lambda () (cl-incf restarts)))
                  ((symbol-function 'my/ee-running-p) (lambda () t)))
          ,@body))))
@@ -57,5 +57,23 @@
    (should (equal (my/ee-input) "bluez_input.1C:77:54:67:15:46"))
    (should (equal (my/ee--get "easyeffectsrc" "[StreamInputs]" "useDefaultInputDevice") "false"))
    (should (= restarts 1))))
+
+(ert-deftest easyeffects/restarting-it-never-blocks-emacs ()
+  ;; it takes a while to quit: Emacs goes on, the change comes after
+  (my-test-with-dir dir
+    (let ((my/ee-db dir) (running t) (started 0) (done nil))
+      (my-test-write dir "easyeffectsrc" "[StreamInputs]\ninputDevice=a\n")
+      (cl-letf (((symbol-function 'my/ee-running-p) (lambda () running))
+                ((symbol-function 'my/ee--start) (lambda () (cl-incf started)))
+                ((symbol-function 'call-process) #'ignore))     ; no real --quit
+        (let ((t0 (float-time)))
+          (my/ee-apply '(("easyeffectsrc" "[StreamInputs]" "inputDevice" "b")) (lambda () (setq done t)))
+          (should (< (- (float-time) t0) 0.1))   ; back at once
+          (should-not done)
+          (should (equal (my/ee-input) "a")))    ; not written while it runs
+        (setq running nil)                        ; it has quit
+        (should (my-test-task-wait 2 (lambda () done)))
+        (should (equal (my/ee-input) "b"))
+        (should (= started 1))))))
 
 ;;; test-easyeffects.el ends here
