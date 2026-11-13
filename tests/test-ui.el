@@ -76,6 +76,20 @@
                 (should-not (buffer-local-value 'my/panel--kind buffer)))))
         (kill-buffer buffer)))))
 
+(ert-deftest ui/the-terminal-icon-never-picks-claude ()
+  ;; both run in ghostel in the project's folder; only one is a terminal
+  (let ((claude (get-buffer-create "*claude-code[proj]*"))
+        (shell (get-buffer-create "*ghostel: proj*")))
+    (unwind-protect
+        (cl-letf (((symbol-function 'derived-mode-p) (lambda (&rest _) t))
+                  ((symbol-function 'process-live-p) (lambda (_) t)))
+          (dolist (b (list claude shell))
+            (with-current-buffer b (setq default-directory "/tmp/proj/")))
+          (should-not (my/activity--terminal-in-p claude "/tmp/proj/"))
+          (should (my/activity--terminal-in-p shell "/tmp/proj/")))
+      (kill-buffer claude)
+      (kill-buffer shell))))
+
 (ert-deftest ui/closing-one-of-two-code-windows-still-closes ()
   (save-window-excursion
     (delete-other-windows)

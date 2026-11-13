@@ -164,19 +164,22 @@ so nothing opens by splitting the tree."
 (defun my/activity-terminal-p ()
   (my/activity--window-with 'my-activity-terminal))
 
+(defun my/activity--terminal-in-p (buffer dir)
+  "Whether BUFFER is a running terminal in DIR (Claude's isn't one)."
+  (with-current-buffer buffer
+    (and (derived-mode-p 'ghostel-mode)
+         ;; Claude runs in a ghostel buffer too
+         (not (my/claude-buffer-p buffer))
+         (process-live-p (get-buffer-process buffer))
+         (equal (expand-file-name default-directory) (expand-file-name dir)))))
+
 (defun my/activity-terminal ()
   "Show or hide a terminal at the bottom, in the project's folder."
   (interactive)
   (if-let ((window (my/activity-terminal-p)))
       (delete-window window)
     (let* ((dir (or (and (fboundp 'my/project-root) (my/project-root)) default-directory))
-           (buffer (or (seq-find (lambda (b)
-                                   (with-current-buffer b
-                                     (and (derived-mode-p 'ghostel-mode)
-                                          (process-live-p (get-buffer-process b))
-                                          (equal (expand-file-name default-directory)
-                                                 (expand-file-name dir)))))
-                                 (buffer-list))
+           (buffer (or (seq-find (lambda (b) (my/activity--terminal-in-p b dir)) (buffer-list))
                        (let ((default-directory dir))
                          (save-window-excursion
                            (call-interactively (if (fboundp 'ghostel) #'ghostel #'shell))
