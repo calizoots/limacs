@@ -230,11 +230,23 @@ The right-hand panels go first; then a code window, only if you agree."
          (process-live-p (get-buffer-process buffer))
          (equal (expand-file-name default-directory) (expand-file-name dir)))))
 
+(defvar my/terminal-replaces-claude t
+  "Non-nil: opening the terminal closes Claude Code on the right.
+Opening Claude again keeps the terminal: then both stay, until one closes.")
+
+(defun my/terminal--make-room-from-claude ()
+  "Close Claude's right-hand window, if `my/terminal-replaces-claude'."
+  (when my/terminal-replaces-claude
+    (dolist (window (my/activity-claude-p))
+      (when (eq (window-parameter window 'window-side) 'right)
+        (delete-window window)))))
+
 (defun my/activity-terminal ()
   "Show or hide a terminal at the bottom, in the project's folder."
   (interactive)
   (if-let ((window (my/activity-terminal-p)))
       (delete-window window)
+    (my/terminal--make-room-from-claude)
     (let* ((dir (or (and (fboundp 'my/project-root) (my/project-root)) default-directory))
            (buffer (or (seq-find (lambda (b) (my/activity--terminal-in-p b dir)) (buffer-list))
                        (let ((default-directory dir))

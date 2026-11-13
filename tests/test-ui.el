@@ -197,6 +197,33 @@
       (kill-buffer a)
       (kill-buffer b))))
 
+(ert-deftest ui/the-terminal-takes-claudes-place-until-claude-is-opened-again ()
+  (let* ((claude (get-buffer-create "*claude-code[proj]*"))
+        (term (get-buffer-create " *test terminal*"))
+        (show-claude (lambda () (display-buffer-in-side-window claude '((side . right))))))
+    (unwind-protect
+        (save-window-excursion
+          (my-test-plain-windows)
+          (cl-letf (((symbol-function 'my/activity--terminal-in-p)
+                     (lambda (b _) (eq b term))))
+            (funcall show-claude)
+            (my/activity-terminal)                     ; Claude goes
+            (should (my/activity-terminal-p))
+            (should-not (my/activity-claude-p))
+            (funcall show-claude)                      ; forced back: both stay
+            (should (my/activity-terminal-p))
+            (should (my/activity-claude-p))
+            (my/activity-terminal)                     ; terminal closed: normal again
+            (my/activity-terminal)
+            (should-not (my/activity-claude-p))
+            (my/activity-terminal)
+            (funcall show-claude)
+            (let ((my/terminal-replaces-claude nil))  ; turned off
+              (my/activity-terminal)
+              (should (my/activity-claude-p)))))
+      (kill-buffer claude)
+      (kill-buffer term))))
+
 (ert-deftest ui/closing-one-of-two-code-windows-still-closes ()
   (save-window-excursion
     (delete-other-windows)

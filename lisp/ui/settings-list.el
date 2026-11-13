@@ -157,6 +157,11 @@
   :doc "Past this (tree, code and right-hand panels), a right-hand panel like Claude or AirPods takes the other's place; the tree is never closed, a code window only if you say so.  0: no limit."
   :var 'my/panel-max-windows)
 
+(my/defsetting 'terminal-replaces-claude
+  :section "Appearance" :title "Terminal takes Claude's place" :type 'toggle
+  :doc "Opening the terminal closes Claude Code on the right.  Open Claude again and both stay, until you close one."
+  :var 'my/terminal-replaces-claude)
+
 ;; one switch per activity bar icon
 (when (boundp 'my/activity-items)
   (dolist (item (seq-filter #'consp my/activity-items))
