@@ -1139,7 +1139,7 @@ panel's title bar.  HINTS are cut to fit the window, never the buttons."
         '("nf-cod-play" "▶" "Play  (p)" my/music-toggle))
      ("nf-cod-chevron_right" "›" "Next  (])" my/music-next)
      ,@(when (and (fboundp 'my/airpods-connected-p) (my/airpods-connected-p))
-         '(("nf-md-headphones" "🎧" "AirPods noise control  (SPC m h, N next)" my/airpods-noise)))
+         '(("nf-md-earbuds" "🎧" "AirPods noise control  (SPC m h, N next)" my/airpods-noise)))
      ("nf-cod-quote" "❝" "Lyrics  (L)" my/music-lyrics)
      ("nf-cod-library" "≡" "Library  (l)" my/music-library)
      ("nf-cod-question" "?" "Every key  (?)" my/music-help))))

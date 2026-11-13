@@ -230,7 +230,7 @@ so nothing opens by splitting the tree."
     (terminal   "Terminal"          "SPC v t"   (cod "nf-cod-terminal")       my/activity-terminal   my/activity-terminal-p)
     (claude     "Claude Code"       "SPC a a"   (cod "nf-cod-sparkle")        my/activity-claude     my/activity-claude-p)
     bottom
-    (airpods    "AirPods"           "SPC m H"   (md "nf-md-headphones")       my/airpods-page-toggle my/airpods-page-shown-p)
+    (airpods    "AirPods"           "SPC m H"   (md "nf-md-earbuds_outline")  my/airpods-page-toggle my/airpods-page-shown-p)
     (music      "Music"             "SPC m m"   (cod "nf-cod-music")          my/music               my/activity-music-p)
     (menu       "Menu"              nil         (cod "nf-cod-settings_gear")  my/activity-menu       nil))
   "The icons, top to bottom: (ID LABEL KEY (FAMILY NAME) COMMAND ACTIVE-P).

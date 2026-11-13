@@ -267,7 +267,7 @@ and :mic (their mic is the one in use).")
 (declare-function nerd-icons-mdicon "nerd-icons")
 
 (defconst my/airpods-mode-icons
-  '((off . "nf-md-headphones") (anc . "nf-md-headphones_settings")
+  '((off . "nf-md-earbuds_outline") (anc . "nf-md-earbuds")
     (transparency . "nf-md-ear_hearing") (adaptive . "nf-md-tune_variant"))
   "An icon for each noise control mode (Material icons).")
 
@@ -524,7 +524,12 @@ connected), `connected' only while they are, nil never.")
            (low (my/airpods--lowest))
            (warn (and low (my/airpods--low-p low))))
       (propertize
-       (concat (my/airpods--icon (alist-get mode my/airpods-mode-icons "nf-md-headphones") 'my/ml-dim)
+       (concat ;; earbuds: filled with noise cancellation on, outlined otherwise;
+               ;; transparency and adaptive add their own small icon
+               (my/airpods--icon (if (eq mode 'anc) "nf-md-earbuds" "nf-md-earbuds_outline") 'my/ml-dim)
+               (if (memq mode '(transparency adaptive))
+                   (concat " " (my/airpods--icon (alist-get mode my/airpods-mode-icons) 'my/ml-dim))
+                 "")
                (if (my/airpods--mic-on-p) (concat " " (my/airpods--icon "nf-md-microphone" 'warning)) "")
                ;; %% twice: the mode line reads % itself
                (if low (propertize (format " %d%%%%" low) 'face (if warn 'warning 'my/ml-dim)) ""))
@@ -532,7 +537,7 @@ connected), `connected' only while they are, nil never.")
        'help-echo (concat (my/airpods-summary) "\nClick: AirPods page (SPC m h menu) · right-click: modes")
        'local-map (my/ml--map #'my/airpods-page #'my/airpods--tray-items))))
    ((and (eq my/airpods-tray t) my/airpods--known)
-    (propertize (my/airpods--icon "nf-md-headphones_off" 'shadow)
+    (propertize (my/airpods--icon "nf-md-earbuds_off_outline" 'shadow)
                 'mouse-face 'my/ml-hover
                 'help-echo (format "%s: not connected · click for the AirPods page" (cdr my/airpods--known))
                 'local-map (my/ml--map #'my/airpods-page #'my/airpods--tray-items)))))
@@ -597,7 +602,7 @@ section each.  Add yours, drop or reorder them.")
                       'help-echo "RET or click")))
 
 (defun my/airpods-page--status ()
-  (insert "\n  " (my/airpods--icon (if (my/airpods-connected-p) "nf-md-headphones" "nf-md-headphones_off"))
+  (insert "\n  " (my/airpods--icon (if (my/airpods-connected-p) "nf-md-earbuds" "nf-md-earbuds_off_outline"))
           "  " (propertize (or (plist-get my/airpods--state :name) (cdr my/airpods--known) "AirPods")
                            'face '(:weight bold :height 1.2)))
   (if (not (my/airpods-connected-p))
