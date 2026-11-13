@@ -261,16 +261,63 @@
   (let ((default-directory (plist-get (my/project--require) :root)))
     (call-interactively (if (fboundp 'ghostel) #'ghostel #'shell))))
 
+(declare-function my/task-all "my-task")
+(declare-function my/task-status "my-task")
+(declare-function my/task-project "my-task")
+(declare-function my/task-name "my-task")
+(declare-function my/task-cancel "my-task")
+
+(defun my/project--running-tasks (project)
+  "PROJECT's Run tasks that are running (or waiting to)."
+  (when (fboundp 'my/task-all)
+    (let ((root (file-name-as-directory (expand-file-name (plist-get project :root)))))
+      (seq-filter (lambda (task)
+                    (and (my/task-project task)
+                         (memq (my/task-status task) '(running pending))
+                         (equal (file-name-as-directory (expand-file-name (my/task-project task)))
+                                root)))
+                  (my/task-all)))))
+
+(defun my/project--close-question (project)
+  "The close question, saying what closing PROJECT would lose."
+  (let* ((buffers (my/project-buffers project))
+         (unsaved (seq-filter (lambda (b) (and (buffer-file-name b) (buffer-modified-p b))) buffers))
+         (running (seq-filter (lambda (b) (process-live-p (get-buffer-process b))) buffers))
+         (tasks (my/project--running-tasks project))
+         (names (lambda (things fn)
+                  (let ((all (mapcar fn things)))
+                    (concat (string-join (seq-take all 4) ", ")
+                            (if (> (length all) 4) (format " and %d more" (- (length all) 4)) ""))))))
+    (concat (format "Close project %s" (plist-get project :name))
+            (when unsaved
+              (format "; unsaved: %s (you'll be asked to save each)"
+                      (funcall names unsaved #'buffer-name)))
+            (when (or running tasks)
+              (format "; stops %s"
+                      (funcall names (append running tasks)
+                               (lambda (x) (if (bufferp x) (buffer-name x) (my/task-name x))))))
+            "? ")))
+
 (defun my/project-close ()
   "Close the current project: its tabs, its buffers and its NeoTree."
   (interactive)
   (let* ((project (my/project--require))
          (name (plist-get project :name)))
-    (when (yes-or-no-p (format "Close project %s? " name))
+    (when (yes-or-no-p (my/project--close-question project))
       ;; save-some-buffers asks about unsaved files of this project only
       (save-some-buffers nil (lambda () (my/project-buffer-p (current-buffer) project)))
+      ;; what the question said goes: unsaved changes left are dropped,
+      ;; what runs is stopped (Run's tasks too), and nothing else is
+      ;; overridden, so other packages' own checks still ask
+      (when (fboundp 'my/task-all)
+        (dolist (task (my/project--running-tasks project))
+          (my/task-cancel task)))
       (dolist (buf (my/project-buffers project))
-        (let ((kill-buffer-query-functions nil))
+        (when (buffer-live-p buf)
+          (with-current-buffer buf
+            (when buffer-file-name (set-buffer-modified-p nil)))
+          (when-let ((proc (get-buffer-process buf)))
+            (set-process-query-on-exit-flag proc nil))
           (kill-buffer buf)))
       (when-let ((tree (and (plist-get project :neotree)
                             (get-buffer (plist-get project :neotree)))))

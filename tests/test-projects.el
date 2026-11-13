@@ -17,6 +17,52 @@
         (should (equal (plist-get a :root) dir))
         (should (equal (plist-get a :name) (file-name-nondirectory (directory-file-name dir))))))))
 
+(require 'my-task)
+
+(ert-deftest projects/closing-says-what-it-would-lose-first ()
+  (my-test-with-dir dir
+    (let* ((my/projects nil)
+           (project (my/project-create dir))
+           (file (my-test-write dir "a.txt" "x\n"))
+           (edited (find-file-noselect file))
+           (shell (get-buffer-create "*shell: proj*"))
+           (proc nil) (task nil) (asked nil) (answer nil) (checked '())
+           (check (lambda () (push (buffer-name) checked) t)))
+      (with-current-buffer edited (insert "unsaved"))
+      (with-current-buffer shell
+        (setq default-directory dir)
+        (setq proc (start-process "proj-shell" shell "sleep" "30")))
+      (setq task (my/task-start :name "dev" :command '("sleep" "30") :directory dir :project dir))
+      (add-hook 'kill-buffer-query-functions check)
+      (unwind-protect
+          (cl-letf (((symbol-function 'yes-or-no-p) (lambda (q) (setq asked q) answer))
+                    ((symbol-function 'save-some-buffers) #'ignore)
+                    ((symbol-function 'my/project--require) (lambda () project)))
+            (save-window-excursion
+              (my-test-plain-windows)
+              (my/project-set-current project)
+              ;; no: everything stays
+              (my/project-close)
+              (should (string-match-p "unsaved: a.txt" asked))
+              (should (string-match-p "stops .*\\*shell: proj\\*.*dev" asked))
+              (should (buffer-live-p edited))
+              (should (process-live-p proc))
+              (should (my/task-live-p task))
+              ;; yes: closed, the task stopped, other checks still asked
+              (setq answer t)
+              (my/project-close)
+              (should-not (buffer-live-p edited))
+              (should-not (buffer-live-p shell))
+              (should (eq (my/task-status task) 'cancelled))
+              (should (member "a.txt" checked))))
+        (remove-hook 'kill-buffer-query-functions check)
+        (when (process-live-p proc) (delete-process proc))
+        (when (buffer-live-p shell) (kill-buffer shell))
+        (when (buffer-live-p edited)
+          (with-current-buffer edited (set-buffer-modified-p nil))
+          (kill-buffer edited))
+        (my-test-task-wait 5 (lambda () (my/task-stopped-p task)))))))
+
 (ert-deftest drives/symlinks-are-followed ()
   (my-test-with-dir dir
     (let* ((mount (file-name-as-directory (expand-file-name "mnt" dir)))
