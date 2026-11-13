@@ -3,13 +3,10 @@
 ;;; Author: lim3rence - s.c
 ;;; a real ass nigga was here
 
-;; Bootstrap to user-emacs-directory/lisp
+;; Bootstrap: the config's own folders (lisp/load-paths.el says which)
 
-(let ((local-lisp (expand-file-name "lisp" user-emacs-directory)))
-  (add-to-list 'load-path local-lisp)
-  (dolist (dir (directory-files-recursively local-lisp "\\`[^.]" t))
-    (when (file-directory-p dir)
-      (add-to-list 'load-path dir))))
+(load (expand-file-name "lisp/load-paths" user-emacs-directory) nil t)
+(my/load-path-setup user-emacs-directory)
 
 ;;(require 'presence)
 

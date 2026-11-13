@@ -1,0 +1,26 @@
+;;; tests/test-bootstrap.el  -*- lexical-binding: t; -*-
+
+;; the load path: the config's folders, and nothing found by walking
+
+(ert-deftest bootstrap/only-code-folders ()
+  (let ((dirs (mapcar (lambda (d) (file-relative-name d my-test-root))
+                      (my/load-path-dirs my-test-root))))
+    (dolist (group '("lisp/core" "lisp/editor" "lisp/pkgs" "lisp/runtime" "lisp/ui"))
+      (should (member group dirs)))
+    (should (member "lisp/extpkgs/web-mode" dirs))
+    ;; a package's own subfolders aren't code
+    (should-not (seq-find (lambda (d) (string-match-p "icons\\|images\\|\\.git" d)) dirs))
+    (should (seq-every-p (lambda (d) (<= (length (split-string d "/")) 3)) dirs))))
+
+(ert-deftest bootstrap/every-module-init-loads-is-found ()
+  ;; each (require 'my-...) in init.el resolves from those folders
+  (let ((modules '()))
+    (with-temp-buffer
+      (insert-file-contents (expand-file-name "init.el" my-test-root))
+      (while (re-search-forward "^(require '\\([^)]+\\))" nil t)
+        (push (match-string 1) modules)))
+    (should (> (length modules) 30))
+    (dolist (module modules)
+      (should (locate-library module)))))
+
+;;; test-bootstrap.el ends here

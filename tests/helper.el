@@ -18,9 +18,8 @@
 (require 'package)
 (setq package-user-dir (expand-file-name "elpa" my-test-root))
 (package-initialize)
-(dolist (dir (append (directory-files (expand-file-name "lisp" my-test-root) t "\\`[a-z]")
-                     (directory-files (expand-file-name "lisp/extpkgs" my-test-root) t "\\`[a-z]")))
-  (when (file-directory-p dir) (add-to-list 'load-path dir)))
+(load (expand-file-name "lisp/load-paths" my-test-root) nil t)
+(my/load-path-setup my-test-root)
 
 ;; the sandbox
 (defvar my-test-sandbox (make-temp-file "limacs-tests-" t))
