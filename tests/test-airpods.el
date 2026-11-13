@@ -270,7 +270,8 @@ for line in sys.stdin:
       (my/airpods-debug)                 ; on: not connected, nothing restarted
       (my/airpods--start "1C:77" "AirPods")
       (should (equal (seq-take command 2) '("sh" "-c")))
-      (should (string-match-p "--debug 1C:77 2>>.*airpods-debug.log" (nth 2 command)))
+      ;; (the address shell-quoted: 1C\:77)
+      (should (string-match-p "--debug 1C.?:77 2>>.*airpods-debug.log" (nth 2 command)))
       (should (file-exists-p my/airpods-debug-log))
       (my/airpods-debug)
       (should-not my/airpods-debug))))
