@@ -29,6 +29,19 @@
       (should (my/yt-dlp--checksum-ok-p file good))
       (should-not (my/yt-dlp--checksum-ok-p file bad)))))
 
+(ert-deftest yt-dlp/a-path-with-tilde-reaches-curl-whole ()
+  ;; locate-user-emacs-file gives ~/.emacs.d/…: curl has no shell to read ~
+  (let ((my/yt-dlp-file "~/.emacs.d/var/bin/yt-dlp")
+        (command nil))
+    (cl-letf (((symbol-function 'make-process)
+               (lambda (&rest args) (setq command (plist-get args :command)) nil))
+              ((symbol-function 'make-directory) #'ignore))
+      (unwind-protect (my/yt-dlp--fetch t)
+        (setq my/yt-dlp--busy nil)))
+    (should command)
+    (should-not (seq-find (lambda (arg) (string-prefix-p "~" arg)) command))
+    (should (member (expand-file-name "~/.emacs.d/var/bin/yt-dlp.new") command))))
+
 (ert-deftest yt-dlp/a-failed-download-says-why ()
   ;; nothing listens on port 9 here: curl fails, and says how
   (my-test-with-dir dir

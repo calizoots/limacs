@@ -17,8 +17,8 @@
 
 (require 'subr-x)
 
-(defvar my/yt-dlp-file (locate-user-emacs-file "var/bin/yt-dlp")
-  "Emacs's own yt-dlp.")
+(defvar my/yt-dlp-file (expand-file-name (locate-user-emacs-file "var/bin/yt-dlp"))
+  "Emacs's own yt-dlp (a full path: curl and mpv don't read ~).")
 
 (defvar my/yt-dlp-url "https://github.com/yt-dlp/yt-dlp/releases/latest/download/"
   "Where the latest release's files are.")
@@ -31,7 +31,7 @@
 (defun my/yt-dlp ()
   "The yt-dlp to run: Emacs's own copy, else the system's, else nil."
   (if (file-executable-p my/yt-dlp-file)
-      my/yt-dlp-file
+      (expand-file-name my/yt-dlp-file)
     (executable-find "yt-dlp")))
 
 (defun my/yt-dlp-version ()
@@ -60,9 +60,11 @@
 
 (defun my/yt-dlp--fetch (&optional quiet)
   "Download the latest release into `my/yt-dlp-file', checked against its SHA-256."
-  (let* ((dir (file-name-directory my/yt-dlp-file))
-         (tmp (concat my/yt-dlp-file ".new"))
-         (sums (concat my/yt-dlp-file ".sha256sums"))
+  ;; full paths: curl gets them as they are, with no shell to read ~
+  (let* ((file (expand-file-name my/yt-dlp-file))
+         (dir (file-name-directory file))
+         (tmp (concat file ".new"))
+         (sums (concat file ".sha256sums"))
          (log (generate-new-buffer " *yt-dlp-fetch*")))
     (make-directory dir t)
     (setq my/yt-dlp--busy t)
@@ -89,7 +91,7 @@
               (message "yt-dlp: the download didn't match its checksum; not used"))
              (t
               (set-file-modes tmp #o755)
-              (rename-file tmp my/yt-dlp-file t)
+              (rename-file tmp file t)
               (message "yt-dlp: %s, kept in %s" (or (my/yt-dlp-version) "installed")
                        (abbreviate-file-name my/yt-dlp-file))))
             (ignore-errors (delete-file sums))
@@ -104,7 +106,7 @@
     (unless quiet (message "yt-dlp: checking for a newer one…"))
     (make-process
      :name "yt-dlp-update" :noquery t :buffer log :connection-type 'pipe
-     :command (list my/yt-dlp-file "-U")
+     :command (list (expand-file-name my/yt-dlp-file) "-U")
      :sentinel
      (lambda (proc _)
        (unless (process-live-p proc)
