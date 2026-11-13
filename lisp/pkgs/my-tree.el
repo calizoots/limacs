@@ -315,8 +315,6 @@ aren't shown."
   (interactive "e")
   ;; neotree opens the line point is on, so be on the clicked line
   (mouse-set-point event)
-  ;; show the press: the row lights up for a moment
-  (when (fboundp 'my/click-flash) (my/click-flash))
   (let* ((window (posn-window (event-start event)))
          (from (my/tree--path-at (posn-point (event-start event))))
          (root (file-name-as-directory (my/tree--root)))
@@ -539,6 +537,8 @@ aren't shown."
             ("Show hidden files" neotree-hidden-file-toggle :keys "'"
              :button (:toggle . (bound-and-true-p neo-show-hidden-files))))))))
 
+(declare-function my/click-with-row-selected "click-flash")
+
 (defun my/tree-menu (event)
   "Right-click in the tree."
   (interactive "e")
@@ -547,7 +547,11 @@ aren't shown."
     (select-window (posn-window posn))
     (when pos (goto-char pos))
     (let ((path (and pos (my/tree--path-at pos))))
-      (popup-menu (my/menu "Explorer" (my/tree--menu-items path)) event))))
+      ;; the row the menu is for stays highlighted while it's open
+      (if (fboundp 'my/click-with-row-selected)
+          (my/click-with-row-selected
+           (and path pos) (lambda () (popup-menu (my/menu "Explorer" (my/tree--menu-items path)) event)))
+        (popup-menu (my/menu "Explorer" (my/tree--menu-items path)) event)))))
 
 (defun my/tree-menu-at-point ()
   "The right-click menu, from the keyboard."

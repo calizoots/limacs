@@ -3220,9 +3220,14 @@ Each item is \"--\" (a separator), (LABEL :sub ITEMS) for a submenu,
       (emms-seek-to (* total (/ (+ column 0.5) 48.0)))
       t)))
 
+(declare-function my/click-with-row-selected "click-flash")
+
 (defun my/music--menu-click (event menu-fn)
   (my/music--click-goto event)
-  (popup-menu (funcall menu-fn) event))
+  ;; the row the menu is for stays highlighted while it's open
+  (if (fboundp 'my/click-with-row-selected)
+      (my/click-with-row-selected (point) (lambda () (popup-menu (funcall menu-fn) event)))
+    (popup-menu (funcall menu-fn) event)))
 
 (defun my/music-page-click-menu (event)
   "Open the menu for what was clicked on the music page."
@@ -3234,8 +3239,6 @@ Each item is \"--\" (a separator), (LABEL :sub ITEMS) for a submenu,
   "Select the clicked row; on the progress bar, seek there."
   (interactive "e")
   (my/music--click-goto event)
-  ;; show the press: the row lights up for a moment
-  (when (fboundp 'my/click-flash) (my/click-flash))
   (my/music--click-seek))
 
 (defun my/music-lib-click-menu (event)

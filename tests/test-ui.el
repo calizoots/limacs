@@ -92,25 +92,39 @@
 
 (require 'click-flash)
 
-(ert-deftest ui/a-clicked-row-lights-up ()
+(ert-deftest ui/a-right-clicked-row-is-selected-while-its-menu-is-open ()
   (with-temp-buffer
     (insert "first song\nsecond song\nthird song\n")
-    (let ((pulse-flag t))
-      (my/click-flash 13)                       ; on "second song"
-      (let ((ov (seq-find (lambda (o) (overlay-get o 'face)) (overlays-in (point-min) (point-max)))))
-        (should ov)
-        (should (equal (buffer-substring (overlay-start ov) (overlay-end ov)) "second song\n"))
-        (should (memq (overlay-get ov 'face) '(my/click-flash pulse-highlight-face)))))))
+    (let ((during nil))
+      (my/click-with-row-selected
+       13                                        ; on "second song"
+       (lambda ()
+         (setq during (seq-find (lambda (o) (eq (overlay-get o 'face) 'my/click-selected))
+                                (overlays-in (point-min) (point-max))))
+         (should during)
+         (should (equal (buffer-substring (overlay-start during) (overlay-end during))
+                        "second song\n"))))
+      ;; the menu closed: no highlight left
+      (should-not (overlay-buffer during)))
+    ;; cancelled (C-g, Escape): gone all the same
+    (condition-case nil
+        (my/click-with-row-selected 1 (lambda () (signal 'quit nil)))
+      (quit nil))
+    (should-not (seq-find (lambda (o) (eq (overlay-get o 'face) 'my/click-selected))
+                          (overlays-in (point-min) (point-max))))))
 
-(ert-deftest ui/music-and-tree-clicks-flash ()
-  ;; the music page's click shows the press (the tree's does the same)
-  (let ((flashed nil))
-    (cl-letf (((symbol-function 'my/click-flash) (lambda (&rest _) (setq flashed t)))
+(ert-deftest ui/music-right-click-selects-left-click-doesnt ()
+  (require 'my-music)
+  (let ((selected nil))
+    (cl-letf (((symbol-function 'my/click-with-row-selected)
+               (lambda (_pos fn) (setq selected t) (funcall fn)))
+              ((symbol-function 'popup-menu) #'ignore)
               ((symbol-function 'my/music--click-goto) #'ignore)
               ((symbol-function 'my/music--click-seek) #'ignore))
-      (require 'my-music)
       (my/music-left-click nil)
-      (should flashed))))
+      (should-not selected)
+      (my/music--menu-click nil (lambda () nil))
+      (should selected))))
 
 (ert-deftest ui/closing-one-of-two-code-windows-still-closes ()
   (save-window-excursion
