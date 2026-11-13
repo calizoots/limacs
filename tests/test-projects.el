@@ -112,6 +112,20 @@
          (labels (mapcar #'car (funcall (nth 2 entry)))))
     (should (equal labels '("Up 5" "Up 10" "Down 5" "Down 10" "Set volume…" "Mute")))))
 
+(ert-deftest search/airpods-menu ()
+  ;; SPC SPC: the modes, the page, the mic, connecting; found by "anc" too
+  (let* ((entry (assoc "AirPods" my/search-quick))
+         (items (funcall (nth 2 entry))))
+    (should (string-match-p "anc" (nth 1 entry)))
+    (should (equal (mapcar #'car items)
+                   '("Noise cancellation" "Transparency" "Adaptive" "Noise control off"
+                     "AirPods page (battery…)" "Microphone…" "Connect" "Disconnect")))
+    ;; a mode item sets that mode
+    (let ((set nil))
+      (cl-letf (((symbol-function 'my/airpods-set-mode) (lambda (m) (setq set m))))
+        (funcall (cadr (assoc "Transparency" items)))
+        (should (eq set 'transparency))))))
+
 (ert-deftest search/flatten-submenus ()
   (should (equal (mapcar #'car (my/search--flatten '(("A" ignore) ("B" :sub (("C" ignore))) "--")))
                  '("A" "B › C"))))

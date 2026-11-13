@@ -400,6 +400,16 @@
           ("Lyrics" my/music-lyrics)
           ("Audio output…" my/music-choose-output)
           ("Open the music page" my/music))))
+    ("AirPods" "earbuds headphones noise cancellation anc transparency adaptive battery microphone mic"
+     ,(lambda ()
+        `(("Noise cancellation" ,(my/search--do (my/airpods-set-mode 'anc)))
+          ("Transparency" ,(my/search--do (my/airpods-set-mode 'transparency)))
+          ("Adaptive" ,(my/search--do (my/airpods-set-mode 'adaptive)))
+          ("Noise control off" ,(my/search--do (my/airpods-set-mode 'off)))
+          ("AirPods page (battery…)" my/airpods-page-toggle)
+          ("Microphone…" my/audio-pick-mic)
+          ("Connect" my/airpods-connect)
+          ("Disconnect" my/airpods-disconnect))))
     ("Git" "commit push pull fetch branch stash source control"
      ,(lambda ()
         '(("Source Control panel" my/activity-git)
