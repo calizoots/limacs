@@ -38,7 +38,9 @@
       my/music-state-directory (expand-file-name "music/" my-test-sandbox)
       ;; the AirPods case's last battery
       my/airpods-case-file (expand-file-name "airpods-case.eld" my-test-sandbox)
-      my/airpods-debug-log (expand-file-name "airpods-debug.log" my-test-sandbox))
+      my/airpods-debug-log (expand-file-name "airpods-debug.log" my-test-sandbox)
+      ;; Emacs's own yt-dlp
+      my/yt-dlp-file (expand-file-name "bin/yt-dlp" my-test-sandbox))
 
 ;; never show up as a media player on the desktop
 (advice-add 'emms-mpris-enable :override #'ignore)

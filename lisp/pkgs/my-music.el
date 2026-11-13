@@ -575,20 +575,28 @@ Each output shows once (mpv lists it under pipewire, pulse and alsa)."
 ;;; links and online search (yt-dlp)
 ;; ---------------------------------------------------------------------
 
+(declare-function my/yt-dlp "my-yt-dlp")
+
 (defun my/music--yt-dlp ()
-  (or (executable-find "yt-dlp")
-      (user-error "yt-dlp isn't installed (sudo dnf install yt-dlp)")))
+  "The yt-dlp to run: Emacs's own up-to-date copy (my-yt-dlp.el), else the system's."
+  (or (if (fboundp 'my/yt-dlp) (my/yt-dlp) (executable-find "yt-dlp"))
+      (user-error "No yt-dlp yet (M-x my/yt-dlp-update fetches it)")))
+
+(defun my/music--mpv-ytdl-args ()
+  "mpv plays links through yt-dlp too: point it at the same one."
+  (let ((program (and (fboundp 'my/yt-dlp) (my/yt-dlp))))
+    (and program (list (concat "--script-opts=ytdl_hook-ytdl_path=" program)))))
 
 (defun my/music--fetch-link-info (track)
   "Fill in title, uploader and length of link TRACK in the background."
-  (when (and (executable-find "yt-dlp")
+  (when (and (ignore-errors (my/music--yt-dlp))
              (not (emms-track-get track 'my-fetching)))
     (emms-track-set track 'my-fetching t)
     (let ((out (generate-new-buffer " *yt-dlp*"))
           (err (generate-new-buffer " *yt-dlp-err*")))
       (make-process
        :name "yt-dlp-info" :buffer out :stderr err :noquery t
-       :command (list "yt-dlp" "--no-playlist" "--no-warnings" "--skip-download"
+       :command (list (my/music--yt-dlp) "--no-playlist" "--no-warnings" "--skip-download"
                       "--print" "%(title)s\t%(uploader)s\t%(duration)s"
                       (emms-track-name track))
        :sentinel
@@ -692,7 +700,7 @@ file is named and tagged with those instead of the uploader's."
     (message "Downloading %s…" title)
     (make-process
      :name "yt-dlp-download" :buffer log :noquery t
-     :command (list "yt-dlp" "--no-playlist" "--no-warnings"
+     :command (list (my/music--yt-dlp) "--no-playlist" "--no-warnings"
                     "-x" "--audio-format" "mp3" "--audio-quality" "0"
                     "--embed-metadata" "--embed-thumbnail"
                     "--parse-metadata" "uploader:%(artist)s"
@@ -2625,7 +2633,7 @@ note: tracks are lists themselves, so playlist rows are tagged with :row."
     (push source my/music-match--searching)
     (let ((proc (make-process
      :name (format "music-search-%s" source) :buffer out :stderr err :noquery t
-     :command (list "yt-dlp" "--flat-playlist" "--no-warnings"
+     :command (list (my/music--yt-dlp) "--flat-playlist" "--no-warnings"
                     "--print" "%(webpage_url,url)s\t%(title)s\t%(channel,uploader)s\t%(duration)s"
                     (format "%s%d:%s" prefix my/music-match--limit my/music-match--query))
      :sentinel
@@ -2815,6 +2823,7 @@ note: tracks are lists themselves, so playlist rows are tagged with :row."
          :command (append (list "mpv" "--no-video" "--really-quiet"
                                 (format "--volume=%d" my/music-volume))
                           (my/music--output-arg)
+                          (my/music--mpv-ytdl-args)
                           (unless from-start (list "--start=25%" "--length=25"))
                           my/music-preview-extra-args
                           (list url))))
@@ -2937,7 +2946,9 @@ note: tracks are lists themselves, so playlist rows are tagged with :row."
         (lambda () (append (list "--quiet" "--really-quiet" "--no-audio-display" "--no-video"
                                  (format "--volume=%d" my/music-volume))
                            ;; the chosen output, when it's plugged in / reachable
-                           (my/music--output-arg)))
+                           (my/music--output-arg)
+                           ;; links played through the same yt-dlp as the rest
+                           (my/music--mpv-ytdl-args)))
         emms-source-file-default-directory my/music-directory
         emms-info-functions '(my/music-info)
         emms-info-asynchronously t

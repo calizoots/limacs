@@ -70,6 +70,7 @@
 (require 'my-diff-hl)
 (require 'my-claude)
 (require 'my-claude-follow)
+(require 'my-yt-dlp)
 (require 'my-music)
 (require 'my-easyeffects)
 (require 'my-airpods)
