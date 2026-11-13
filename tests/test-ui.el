@@ -126,6 +126,77 @@
       (my/music--menu-click nil (lambda () nil))
       (should selected))))
 
+(defmacro my-test-with-tree-and-code (&rest body)
+  "BODY in a tab with a tree-like sidebar window and one code window."
+  `(save-window-excursion
+     (my-test-plain-windows)
+     (let ((tree (split-window (selected-window) 30 'left)))
+       (set-window-parameter tree 'my-activity-git t) ; counts as the sidebar
+       ,@body)))
+
+(ert-deftest ui/right-panels-take-turns-past-the-window-limit ()
+  ;; tree | code | Claude is 3: AirPods takes Claude's place, and back
+  (let ((claude (get-buffer-create "*claude-code[proj]*"))
+        (airpods (get-buffer-create " *test airpods*"))
+        (this-command 'my/activity-click)
+        (my/panel-max-windows 3))
+    (unwind-protect
+        (my-test-with-tree-and-code
+         (display-buffer-in-side-window claude '((side . right) (slot . 0)))
+         (should (= (length (my/panel--counted-windows)) 3))
+         (display-buffer-in-side-window airpods '((side . right) (slot . 1)))
+         (should (get-buffer-window airpods))
+         (should-not (get-buffer-window claude))
+         (display-buffer-in-side-window claude '((side . right) (slot . 0)))
+         (should (get-buffer-window claude))
+         (should-not (get-buffer-window airpods))
+         (should (window-live-p tree))
+         (should (= (length (my/panel--counted-windows)) 3))
+         ;; a higher limit: both fit
+         (let ((my/panel-max-windows 4))
+           (display-buffer-in-side-window airpods '((side . right) (slot . 1)))
+           (should (get-buffer-window airpods))
+           (should (get-buffer-window claude))))
+      (kill-buffer claude)
+      (kill-buffer airpods))))
+
+(ert-deftest ui/the-window-limit-asks-before-closing-code-and-never-closes-the-tree ()
+  (let ((panel (get-buffer-create " *test panel*"))
+        (this-command 'my/activity-click)
+        (my/panel-max-windows 3))
+    (unwind-protect
+        (my-test-with-tree-and-code
+         (let ((other (split-window (selected-window) nil 'right)))
+           ;; tree | code | code: no panel to swap; "no" keeps both code windows
+           (display-buffer-in-side-window panel '((side . right)))
+           (should (window-live-p other))
+           (should (window-live-p tree))
+           (delete-window (get-buffer-window panel))
+           ;; "yes" closes the other code window, not this one, not the tree
+           (cl-letf (((symbol-function 'y-or-n-p) (lambda (&rest _) t)))
+             (display-buffer-in-side-window panel '((side . right))))
+           (should-not (window-live-p other))
+           (should (window-live-p tree))
+           (should (get-buffer-window panel))))
+      (kill-buffer panel))))
+
+(ert-deftest ui/the-window-limit-leaves-sessions-and-timers-alone ()
+  (let ((a (get-buffer-create " *test a*"))
+        (b (get-buffer-create " *test b*"))
+        (my/panel-max-windows 3))
+    (unwind-protect
+        (my-test-with-tree-and-code
+         (display-buffer-in-side-window a '((side . right) (slot . 0)))
+         (let ((this-command nil))              ; a timer
+           (display-buffer-in-side-window b '((side . right) (slot . 1))))
+         (should (and (get-buffer-window a) (get-buffer-window b)))
+         (delete-window (get-buffer-window b))
+         (let ((this-command 'my/session-load) (my/panel-room-off t))
+           (display-buffer-in-side-window b '((side . right) (slot . 1))))
+         (should (and (get-buffer-window a) (get-buffer-window b))))
+      (kill-buffer a)
+      (kill-buffer b))))
+
 (ert-deftest ui/closing-one-of-two-code-windows-still-closes ()
   (save-window-excursion
     (delete-other-windows)

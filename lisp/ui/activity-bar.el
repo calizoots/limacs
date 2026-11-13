@@ -106,6 +106,62 @@ so nothing opens by splitting the tree."
 
 (advice-add 'display-buffer :around #'my/activity--not-in-sidebar)
 
+;;; room on the right: panels take turns instead of squeezing in
+;; ---------------------------------------------------------------------
+
+;; Claude, AirPods and the containers live on the right.  With the tree,
+;; the code and one of them open, opening another swaps it in for the one
+;; there.  The tree is never closed for room; a code window only if you
+;; say so.
+
+(defvar my/panel-max-windows 3
+  "Most windows side by side in a tab (the tree, code, the right-hand
+panels; not the bar or the bottom panels).  Opening a right-hand panel past
+this closes the one already on the right; 0 never does.")
+
+(defvar my/panel-room-off nil
+  "Non-nil: no limit (while a session puts its windows back).")
+
+(defun my/panel--counted-windows ()
+  "The tab's windows that count towards `my/panel-max-windows'."
+  (seq-remove (lambda (w) (or (equal (buffer-name (window-buffer w)) my/activity-buffer)
+                              (memq (window-parameter w 'window-side) '(top bottom))))
+              (window-list nil 'nomini)))
+
+(defun my/panel--oldest (windows)
+  "The window in WINDOWS used least recently."
+  (car (sort (copy-sequence windows)
+             (lambda (a b) (< (window-use-time a) (window-use-time b))))))
+
+(defun my/panel--make-room (buffer)
+  "Before BUFFER opens on the right: keep within `my/panel-max-windows'.
+The right-hand panels go first; then a code window, only if you agree."
+  (when (and (> my/panel-max-windows 0) (not my/panel-room-off)
+             this-command                ; something you did, not a timer
+             (not (get-buffer-window buffer)))
+    (let ((full (lambda () (>= (length (my/panel--counted-windows)) my/panel-max-windows)))
+          right)
+      (while (and (funcall full)
+                  (setq right (seq-filter (lambda (w) (eq (window-parameter w 'window-side) 'right))
+                                          (window-list nil 'nomini))))
+        (delete-window (my/panel--oldest right)))
+      (when (funcall full)
+        (let* ((code (seq-remove (lambda (w) (or (window-parameter w 'window-side)
+                                                 (my/activity--sidebar-p w)))
+                                 (window-list nil 'nomini)))
+               (other (my/panel--oldest (remq (selected-window) code))))
+          ;; never the last code window, and never without asking
+          (when (and (cdr code) other
+                     (y-or-n-p (format "No room for %s: close the window showing %s? "
+                                       (buffer-name buffer) (buffer-name (window-buffer other)))))
+            (delete-window other)))))))
+
+(defun my/panel--room-before-side (buffer alist)
+  (when (eq (alist-get 'side alist) 'right)
+    (my/panel--make-room buffer)))
+
+(advice-add 'display-buffer-in-side-window :before #'my/panel--room-before-side)
+
 ;;; what each icon does
 ;; ---------------------------------------------------------------------
 

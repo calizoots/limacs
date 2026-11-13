@@ -46,6 +46,8 @@
 (require 'tab-bar)
 (require 'my-drives)
 
+(defvar my/panel-room-off)              ; activity-bar.el
+
 (defvar my/session-directory (locate-user-emacs-file "sessions/")
   "Where sessions are kept, one NAME.eld each.")
 
@@ -508,7 +510,9 @@ SKIPPED-P tells whether a path's drive was skipped."
                                                (not (file-directory-p root))))))
                              (plist-get data :tabs)))
            (current (min (or (plist-get data :current) 0) (max 0 (1- (length tabs)))))
-           (tab-bar-new-tab-choice t))
+           (tab-bar-new-tab-choice t)
+           ;; the session's panels come back as they were, whatever the window limit
+           (my/panel-room-off t))
       (unless tabs (user-error "Nothing in %s could be opened" name))
       (tab-bar-mode 1)
       (my/session--restore-frame (plist-get data :frame))

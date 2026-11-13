@@ -152,6 +152,11 @@
   :get (lambda () (bound-and-true-p my/activity-bar-mode))
   :set (lambda (on) (when (fboundp 'my/activity-bar-mode) (my/activity-bar-mode (if on 1 -1)))))
 
+(my/defsetting 'max-windows
+  :section "Appearance" :title "Windows side by side" :type 'number :min 0 :max 8 :step 1
+  :doc "Past this (tree, code and right-hand panels), a right-hand panel like Claude or AirPods takes the other's place; the tree is never closed, a code window only if you say so.  0: no limit."
+  :var 'my/panel-max-windows)
+
 ;; one switch per activity bar icon
 (when (boundp 'my/activity-items)
   (dolist (item (seq-filter #'consp my/activity-items))
