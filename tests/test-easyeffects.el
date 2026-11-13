@@ -1,79 +1,80 @@
 ;;; tests/test-easyeffects.el  -*- lexical-binding: t; -*-
 
-;; EasyEffects: its settings written right, applied with a restart
-;; (on copies in the sandbox: the real ~/.config/easyeffects is never touched)
+;; EasyEffects: its settings read (never written), its mic re-patched live
+;; (settings are copies in the sandbox; pw-link is pretend)
 
 (require 'my-easyeffects)
 
 (defmacro my-test-with-ee-db (&rest body)
-  "BODY with EasyEffects' settings in a sandbox copy, never restarting it."
+  "BODY with EasyEffects' settings in a sandbox copy."
   `(my-test-with-dir dir
-     (let ((my/ee-db dir) (restarts 0))
+     (let ((my/ee-db dir))
        (my-test-write dir "easyeffectsrc"
                       "[StreamInputs]\ninputDevice=alsa_input.usb-K66\nplugins=rnnoise#0,deepfilternet#0\n\n[StreamOutputs]\noutputDevice=bluez_output.1\n")
        (my-test-write dir "rnnoiserc" "[sie][RNNoise#0]\nenableVad=true\nrelease=40\n")
        (my-test-write dir "deepfilternetrc" "[sie][DeepFilterNet#0]\npostFilterBeta=0.02\n")
-       (cl-letf (((symbol-function 'my/ee--quit-and-wait) (lambda (then) (funcall then)))
-                 ((symbol-function 'my/ee--start) (lambda () (cl-incf restarts)))
-                 ((symbol-function 'my/ee-running-p) (lambda () t)))
-         ,@body))))
+       ,@body)))
 
-(ert-deftest easyeffects/settings-read-and-written-in-their-sections ()
+(ert-deftest easyeffects/settings-are-read-in-their-sections ()
   (my-test-with-ee-db
-   (should (equal (my/ee-input) "alsa_input.usb-K66"))
-   ;; an existing key changes in place, the rest stays
-   (my/ee--set "easyeffectsrc" "[StreamInputs]" "inputDevice" "bluez_input.X")
-   (should (equal (my/ee-input) "bluez_input.X"))
+   (cl-letf (((symbol-function 'my/ee-fed-by) #'ignore))   ; nothing patched
+     (should (equal (my/ee-input) "alsa_input.usb-K66")))   ; section on line 1
    (should (equal (my/ee--get "easyeffectsrc" "[StreamOutputs]" "outputDevice") "bluez_output.1"))
-   (should (equal (my/ee--get "easyeffectsrc" "[StreamInputs]" "plugins") "rnnoise#0,deepfilternet#0"))
-   ;; a new key lands in its own section, not the next one
-   (my/ee--set "easyeffectsrc" "[StreamInputs]" "useDefaultInputDevice" "false")
-   (should (equal (my/ee--get "easyeffectsrc" "[StreamInputs]" "useDefaultInputDevice") "false"))
-   (should-not (my/ee--get "easyeffectsrc" "[StreamOutputs]" "useDefaultInputDevice"))
-   ;; a new section and a new file
-   (my/ee--set "easyeffectsrc" "[Window]" "width" "900")
-   (should (equal (my/ee--get "easyeffectsrc" "[Window]" "width") "900"))
-   (my/ee--set "gaterc" "[sie][Gate#0]" "bypass" "true")
-   (should (equal (my/ee--get "gaterc" "[sie][Gate#0]" "bypass") "true"))))
+   (should-not (my/ee--get "easyeffectsrc" "[StreamOutputs]" "inputDevice"))
+   (should-not (fboundp 'my/ee--set))))                     ; nothing writes them
 
 (ert-deftest easyeffects/voice-isolation-is-only-read ()
   (my-test-with-ee-db
    ;; both in the chain, neither bypassed
    (should (eq (my/ee-isolation) 'both))
-   ;; bypassed in EasyEffects, or not in the chain at all
-   (my/ee--set "rnnoiserc" "[sie][RNNoise#0]" "bypass" "true")
+   ;; bypassed in EasyEffects
+   (my-test-write dir "rnnoiserc" "[sie][RNNoise#0]\nbypass=true\n")
    (should (eq (my/ee-isolation) 'strong))
-   (my/ee--set "easyeffectsrc" "[StreamInputs]" "plugins" "rnnoise#0,equalizer#0")
+   ;; not in the chain at all
+   (my-test-write dir "easyeffectsrc" "[StreamInputs]\nplugins=rnnoise#0,equalizer#0\n")
    (should (eq (my/ee-isolation) 'off))
-   ;; and nothing here can change your plugins
-   (should-not (fboundp 'my/ee-set-isolation))
-   (should (= restarts 0))))
+   (should-not (fboundp 'my/ee-set-isolation))))
 
-(ert-deftest easyeffects/its-mic-and-a-restart-only-when-it-changes ()
-  (my-test-with-ee-db
-   (my/ee-set-input "alsa_input.usb-K66")          ; the same: nothing to do
-   (should (= restarts 0))
-   (my/ee-set-input "bluez_input.1C:77:54:67:15:46")
-   (should (equal (my/ee-input) "bluez_input.1C:77:54:67:15:46"))
-   (should (equal (my/ee--get "easyeffectsrc" "[StreamInputs]" "useDefaultInputDevice") "false"))
-   (should (= restarts 1))))
+(defconst my-test-pw-links
+  " 101 alsa_input.usb-K66:capture_FL
+ 180   |->  235 ee_sie_rnnoise:input_FL
+ 102 alsa_input.usb-K66:capture_FR
+ 241   |->  228 ee_sie_rnnoise:input_FR
+ 245 ee_sie_spectrum:output_FL
+ 209   |->  160 ee_sie_output_level:input_FL
+ 236 easyeffects_source:input_FL
+ 119   |<-  252 ee_sie_output_level:output_FL
+"
+  "pw-link -l -I as it reads with the K66 feeding EasyEffects.")
 
-(ert-deftest easyeffects/restarting-it-never-blocks-emacs ()
-  ;; it takes a while to quit: Emacs goes on, the change comes after
-  (my-test-with-dir dir
-    (let ((my/ee-db dir) (running t) (started 0) (done nil))
-      (my-test-write dir "easyeffectsrc" "[StreamInputs]\ninputDevice=a\n")
-      (cl-letf (((symbol-function 'my/ee-running-p) (lambda () running))
-                ((symbol-function 'my/ee--start) (lambda () (cl-incf started)))
-                ((symbol-function 'call-process) #'ignore))     ; no real --quit
-        (let ((t0 (float-time)))
-          (my/ee-apply '(("easyeffectsrc" "[StreamInputs]" "inputDevice" "b")) (lambda () (setq done t)))
-          (should (< (- (float-time) t0) 0.1))   ; back at once
-          (should-not done)
-          (should (equal (my/ee-input) "a")))    ; not written while it runs
-        (setq running nil)                        ; it has quit
-        (should (my-test-task-wait 2 (lambda () done)))
-        (should (equal (my/ee-input) "b"))
-        (should (= started 1))))))
+(defconst my-test-pw-outputs
+  " 101 alsa_input.usb-K66:capture_FL
+ 102 alsa_input.usb-K66:capture_FR
+ 221 bluez_input.1C:77:54:67:15:46:capture_MONO
+ 106 alsa_output.pci:monitor_FL
+")
+
+(ert-deftest easyeffects/the-mic-is-repatched-live-new-first ()
+  (let ((calls '()))
+    (cl-letf (((symbol-function 'my/ee--pw-link)
+               (lambda (&rest args)
+                 (pcase args
+                   ('("-l" "-I") my-test-pw-links)
+                   ('("-o" "-I") my-test-pw-outputs)
+                   (_ (push args calls) "")))))
+      ;; what feeds it now: the K66 (EasyEffects' own links don't count)
+      (should (equal (my/ee-fed-by) "alsa_input.usb-K66"))
+      (should (equal (mapcar #'car (my/ee--links)) '(180 241)))
+      ;; the AirPods' one mono port to both inputs, then the K66 unplugged
+      (should (my/ee-feed "bluez_input.1C:77:54:67:15:46"))
+      (should (equal (reverse calls)
+                     '(("221" "235") ("221" "228") ("-d" "180") ("-d" "241"))))
+      ;; already feeding it: nothing to do
+      (setq calls nil)
+      (should (my/ee-feed "alsa_input.usb-K66"))
+      (should-not calls)
+      ;; a mic that isn't there: nothing is unplugged
+      (should-not (my/ee-feed "alsa_input.gone"))
+      (should-not calls))))
 
 ;;; test-easyeffects.el ends here

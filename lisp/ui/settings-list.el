@@ -871,12 +871,6 @@
   :default '(anc transparency adaptive)
   :var 'my/airpods-cycle)
 
-(my/defsetting 'airpods-mic-through-ee
-  :section "AirPods" :title "Their mic through EasyEffects" :type 'toggle
-  :doc "Off: the AirPods' mic goes to apps as it is (the buds clean it up). Wired mics always go through EasyEffects."
-  :default nil
-  :var 'my/airpods-mic-through-ee)
-
 (my/defsetting 'airpods-reconnect
   :section "AirPods" :title "Reconnect when they drop" :type 'toggle
   :doc "If they drop while in your ears, they're connected again (three tries). Not from the case, or after you let them go."

@@ -132,27 +132,33 @@ for line in sys.stdin:
       ;; monitors aren't microphones, nor is EasyEffects' own output
       (should (equal (mapcar #'cdr (my/audio-mic-choices))
                      '("K66 Analog Stereo" "Blut's AirPods (call quality while it's on)")))
-      ;; with EasyEffects: whichever you pick feeds it, apps stay on its output
+      ;; with EasyEffects: whichever you pick feeds it (patched live), apps
+      ;; stay on its output, voice isolation for every mic
       (let ((ee-input "alsa_input.usb-K66"))
         (cl-letf (((symbol-function 'my/audio-through-ee-p) (lambda () t))
                   ((symbol-function 'my/ee-input) (lambda () ee-input))
-                  ((symbol-function 'my/ee-set-input) (lambda (name) (setq ee-input name))))
-          ;; walk away: the AirPods' mic, headset profile first, straight
-          ;; to apps (they clean their own mic); EasyEffects keeps the K66
+                  ((symbol-function 'my/audio--feed-ee) (lambda (name) (setq ee-input name))))
+          ;; walk away: the AirPods' mic, headset profile first, into EasyEffects
           (my/audio-use-mic "bluez_input.1C:77:54:67:15:46")
           (should (member '("set-card-profile" "bluez_card.1C_77_54_67_15_46" "headset-head-unit") calls))
-          (should (equal default "bluez_input.1C:77:54:67:15:46"))
-          (should (equal ee-input "alsa_input.usb-K66"))
+          (should (equal ee-input "bluez_input.1C:77:54:67:15:46"))
+          (should (equal default "easyeffects_source"))          ; apps: unchanged
           (should (equal my/audio--mic-before "alsa_input.usb-K66"))
-          ;; the call going on moves too; the visualizer and EasyEffects don't
-          (should (equal moved '(("1461" . "bluez_input.1C:77:54:67:15:46"))))
-          ;; back: music quality, EasyEffects on the K66 again, the call with it
-          (setq calls nil moved nil)
+          ;; Chrome was already on EasyEffects' output: nothing to move
+          (should-not moved)
+          ;; back: music quality, EasyEffects on the K66 again
+          (setq calls nil)
           (my/audio-mic-back)
           (should (member '("set-card-profile" "bluez_card.1C_77_54_67_15_46" "a2dp-sink") calls))
           (should (equal ee-input "alsa_input.usb-K66"))
-          (should (equal default "easyeffects_source"))
-          (should (equal moved '(("1461" . "easyeffects_source"))))))
+          (should (equal default "easyeffects_source"))))
+      ;; a call that wandered off (recording the K66 itself) comes back to it
+      (setq chrome-on 58 moved nil)
+      (cl-letf (((symbol-function 'my/audio-through-ee-p) (lambda () t))
+                ((symbol-function 'my/ee-input) (lambda () "alsa_input.usb-K66"))
+                ((symbol-function 'my/audio--feed-ee) #'ignore))
+        (my/audio-use-mic "alsa_input.usb-K66")
+        (should (equal moved '(("1461" . "easyeffects_source")))))
       ;; no EasyEffects: the mic itself becomes the default
       (cl-letf (((symbol-function 'my/audio-through-ee-p) #'ignore))
         (my/audio-use-mic "alsa_input.usb-K66")
@@ -226,14 +232,6 @@ for line in sys.stdin:
       (my/airpods--event '((battery (left 79 "discharging") (case 0 "disconnected"))))
       (should (equal (car my/airpods--case-seen) 62))
       (should (file-exists-p my/airpods-case-file)))))
-
-(ert-deftest airpods/the-k66-feeds-easyeffects-the-airpods-go-direct ()
-  (let ((my/airpods-mic-through-ee nil))
-    (cl-letf (((symbol-function 'my/audio-through-ee-p) (lambda () t)))
-      (should (my/audio--via-ee-p "alsa_input.usb-K66"))
-      (should-not (my/audio--via-ee-p "bluez_input.1C:77:54:67:15:46"))
-      (let ((my/airpods-mic-through-ee t))
-        (should (my/audio--via-ee-p "bluez_input.1C:77:54:67:15:46"))))))
 
 (require 'activity-bar)
 

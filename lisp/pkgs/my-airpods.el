@@ -389,25 +389,15 @@ EasyEffects' own streams, and anything recording a speaker (a monitor)."
   (when-let ((address (plist-get my/airpods--state :address)))
     (concat "bluez_card." (replace-regexp-in-string ":" "_" address))))
 
-(declare-function my/ee-running-p "my-easyeffects")
 (declare-function my/ee-input "my-easyeffects")
-(declare-function my/ee-set-input "my-easyeffects")
+(declare-function my/ee-feed "my-easyeffects")
+(declare-function my/ee--links "my-easyeffects")
 
 (defun my/audio-through-ee-p ()
-  "Whether your mic always goes through EasyEffects (it's installed): then
-the mic you pick is what EasyEffects listens to, and apps record Easy
-Effects Source, voice isolation and all."
-  (and (fboundp 'my/ee-input) (executable-find "easyeffects") t))
-
-(defvar my/airpods-mic-through-ee nil
-  "Non-nil: the AirPods' mic goes through EasyEffects too.  Off by default:
-the AirPods clean up their own mic on the buds, the K66 is the one that
-needs EasyEffects' voice isolation.")
-
-(defun my/audio--via-ee-p (name)
-  "Whether mic NAME goes through EasyEffects (wired ones always do)."
-  (and (my/audio-through-ee-p)
-       (or my/airpods-mic-through-ee (not (string-prefix-p "bluez_input." name)))))
+  "Whether your mic goes through EasyEffects: it's running with its input
+chain wired up.  Then the mic you pick is what EasyEffects listens to,
+and apps record Easy Effects Source, voice isolation and all."
+  (and (fboundp 'my/ee-feed) (my/ee--links) t))
 
 (defun my/audio-current-mic ()
   "The mic really in use: what EasyEffects listens to when apps record it,
@@ -417,13 +407,34 @@ else the default itself."
         (my/ee-input)
       default)))
 
+(defvar my/audio--feeding nil "The timer re-patching EasyEffects, while it tries.")
+
+(defun my/audio--feed-ee (name)
+  "Patch mic NAME into EasyEffects.  Its ports can take a moment to appear
+(AirPods switching to headset): tried on a timer for a few seconds, so
+Emacs never waits."
+  (when my/audio--feeding (cancel-timer my/audio--feeding))
+  (let ((end (+ (float-time) 5)))
+    (setq my/audio--feeding
+          (run-at-time 0 0.3
+                       (lambda ()
+                         (cond ((my/ee-feed name)
+                                (cancel-timer my/audio--feeding)
+                                (setq my/audio--feeding nil)
+                                (message "Microphone: %s, through EasyEffects"
+                                         (or (cdr (assoc name (my/audio-mics))) name)))
+                               ((> (float-time) end)
+                                (cancel-timer my/audio--feeding)
+                                (setq my/audio--feeding nil)
+                                (message "Microphone: couldn't patch %s into EasyEffects" name))))))))
+
 (defun my/audio-use-mic (name)
   "Make NAME the microphone (the AirPods' switches them to headset).
-A wired one feeds EasyEffects, which apps record from (voice isolation);
-the AirPods' goes to apps as it is (see `my/airpods-mic-through-ee')."
+With EasyEffects running, NAME feeds it (patched live) and apps keep
+recording Easy Effects Source: voice isolation for every mic."
   (let* ((card (my/audio--airpods-card))
          (airpods (string-prefix-p "bluez_input." name))
-         (ee (my/audio--via-ee-p name)))
+         (ee (my/audio-through-ee-p)))
     (when card
       (if airpods
           (progn
@@ -433,7 +444,7 @@ the AirPods' goes to apps as it is (see `my/airpods-mic-through-ee')."
         ;; music quality again
         (my/audio--pactl "set-card-profile" card "a2dp-sink")))
     (let ((apps-record (if ee "easyeffects_source" name)))
-      (when ee (my/ee-set-input name))
+      (when ee (my/audio--feed-ee name))
       ;; new recordings, and the ones going now (a call doesn't follow
       ;; the default by itself)
       (unless (equal (my/audio-mic) apps-record)
@@ -441,8 +452,8 @@ the AirPods' goes to apps as it is (see `my/airpods-mic-through-ee')."
       (my/audio--move-recordings apps-record))
     ;; the tray shows it without asking pactl on every redisplay
     (setq my/airpods--state (plist-put my/airpods--state :mic airpods))
-    (message "Microphone: %s%s" (or (cdr (assoc name (my/audio-mics))) name)
-             (if ee " (through EasyEffects)" ""))
+    (unless ee
+      (message "Microphone: %s" (or (cdr (assoc name (my/audio-mics))) name)))
     (my/airpods--changed)))
 
 (defun my/audio-mic-choices ()
@@ -693,14 +704,9 @@ section each.  Add yours, drop or reorder them.")
   (when (my/airpods-connected-p)
     (let ((ee (my/audio-through-ee-p))
           (now (my/audio-current-mic)))
-      (my/airpods-page--heading "Microphone")
+      (my/airpods-page--heading (if ee "Microphone  (into EasyEffects)" "Microphone"))
       (dolist (mic (my/audio-mic-choices))
-        (my/airpods-page--row (concat (cdr mic)
-                                      (when ee
-                                        (propertize (if (my/audio--via-ee-p (car mic))
-                                                        "   → EasyEffects (voice isolation)"
-                                                      "   → apps as it is (cleaned on the buds)")
-                                                    'face 'shadow)))
+        (my/airpods-page--row (cdr mic)
                               (lambda () (my/audio-use-mic (car mic)))
                               (equal (car mic) now))))))
 
