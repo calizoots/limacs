@@ -71,6 +71,7 @@
 (require 'my-ligatures)
 (require 'my-diff-hl)
 (require 'my-claude)
+(require 'my-claude-follow)
 (require 'my-music)
 (require 'my-mail)
 (require 'my-search)

@@ -702,6 +702,16 @@
   :default nil
   :var 'my/session-restart-servers)
 
+(my/defsetting 'claude-follow
+  :section "Code" :title "Follow Claude's edits" :type 'toggle
+  :doc "Each file Claude edits opens in the code window, the change lit up for a moment (SPC a f)."
+  :default nil
+  :var 'my/claude-follow-mode
+  :set (lambda (on)
+         (when (and (fboundp 'my/claude-follow-mode)
+                    (not (eq (and on t) (and (bound-and-true-p my/claude-follow-mode) t))))
+           (my/claude-follow-mode (if on 1 -1)))))
+
 (my/defsetting 'session-claude
   :section "Sessions" :title "Start Claude Code that was open" :type 'toggle
   :doc "It starts again in its project, carrying on the conversation it was in."

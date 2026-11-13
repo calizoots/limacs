@@ -513,6 +513,15 @@ refresh, ⋯; Problems: its counts, which filter)."
                      (and (fboundp 'my/git-title-buttons) (my/git-title-buttons))
                      ""))
     ('problems (if (fboundp 'my/problems-title) (concat (my/problems-title) "   ") ""))
+    ('claude (if (fboundp 'my/claude-follow-mode)
+                 (my/panel--button (my/panel--icon (if (bound-and-true-p my/claude-follow-mode)
+                                                       "nf-cod-eye" "nf-cod-eye_closed")
+                                                   "◉")
+                                   (if (bound-and-true-p my/claude-follow-mode)
+                                       "Following its edits: click to stop  (SPC a f)"
+                                     "Follow its edits as it makes them  (SPC a f)")
+                                   (lambda (_window) (call-interactively #'my/claude-follow-mode)))
+               ""))
     (_ "")))
 
 (defun my/panel--right (buttons)
