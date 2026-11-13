@@ -17,6 +17,7 @@
 ;; Sessions keep Claude too: loading one starts it again in its project,
 ;; carrying on the conversation it was in (a new one if there was none).
 
+(require 'cl-lib)
 (require 'subr-x)
 
 (declare-function my/project-root "projects")
@@ -150,6 +151,39 @@ the last conversation there.  Nothing is shown."
                       (let ((buffer (claude-code-ide-mcp-session-buffer session)))
                         (and (buffer-live-p buffer) buffer)))
                     (claude-code-ide-mcp--sessions-for-project root))))))
+
+;;; starting clean: in the project, not "in" the file you were looking at
+;; ---------------------------------------------------------------------
+;; When Claude connects it's told the file in front of you ("In file:
+;; …" in its prompt, which a Backspace clears).  That file starts out
+;; dismissed instead, as Backspace would: Claude opens in the project
+;; with nothing attached; selecting a region or going to another file
+;; tells it again, as usual.
+
+(declare-function claude-code-ide-mcp-session-last-buffer "claude-code-ide-mcp")
+(declare-function claude-code-ide-mcp-session-client "claude-code-ide-mcp")
+(declare-function claude-code-ide-mcp-clear-selection "claude-code-ide-mcp")
+
+(defvar my/claude-start-clean t
+  "Non-nil: Claude opens without the file you were looking at attached.")
+
+(defun my/claude--start-clean (session _ws)
+  "Claude just connected: what it was told about the file in front of you
+is cleared (as Backspace does), and that file stays dismissed."
+  (when my/claude-start-clean
+    ;; a moment later: after what the integration sends on connecting
+    (run-at-time 1 nil
+                 (lambda ()
+                   (when (claude-code-ide-mcp-session-client session)
+                     (claude-code-ide-mcp-clear-selection session)
+                     (when-let* ((buffer (claude-code-ide-mcp-session-last-buffer session))
+                                 (file (and (buffer-live-p buffer) (buffer-file-name buffer))))
+                       ;; by slot name: the struct isn't loaded when this is
+                       (setf (cl-struct-slot-value 'claude-code-ide-mcp-session 'dismissed-file session)
+                             file)))))))
+
+(with-eval-after-load 'claude-code-ide-mcp
+  (advice-add 'claude-code-ide-mcp--on-open :after #'my/claude--start-clean))
 
 (defun my/claude-toggle (&optional ask)
   "Hide Claude if it's showing in this tab, else `my/claude-open'."

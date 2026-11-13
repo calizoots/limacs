@@ -58,4 +58,27 @@
       (should (my/claude--has-conversation-p "/work/my.app/"))
       (should-not (my/claude--has-conversation-p "/work/other/")))))
 
+(ert-deftest claude/opens-without-the-file-you-were-in ()
+  ;; it was told the file in front of you; a moment later that's cleared,
+  ;; and moving around the same file doesn't bring it back
+  (my-test-with-dir dir
+    (let* ((file (my-test-write dir "main.rs" "fn main() {}\n"))
+           (buffer (find-file-noselect file))
+           (sent '())
+           (session (make-claude-code-ide-mcp-session :client 'connected :last-buffer buffer
+                                                      :last-selection (list file 1 1 1))))
+      (unwind-protect
+          (cl-letf (((symbol-function 'run-at-time) (lambda (_ _ fn &rest args) (apply fn args)))
+                    ((symbol-function 'claude-code-ide-mcp--send-notification)
+                     (lambda (method params _session) (push (cons method params) sent))))
+            (my/claude--start-clean session nil)
+            (should (equal (caar sent) "selection_changed"))
+            (should (equal (cdar sent) claude-code-ide-mcp--empty-selection))
+            (should (equal (claude-code-ide-mcp-session-dismissed-file session) file))
+            ;; off: nothing is cleared
+            (setq sent nil)
+            (let ((my/claude-start-clean nil)) (my/claude--start-clean session nil))
+            (should-not sent))
+        (kill-buffer buffer)))))
+
 ;;; test-claude.el ends here
