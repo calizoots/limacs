@@ -4,8 +4,17 @@
 
 ;; A task is one execution of a command.  Its stdout and stderr are written
 ;; to a single log buffer (stderr in red); stderr also goes to its own
-;; buffer.  Tasks run in their own process group, so stopping one also
-;; stops whatever it spawned (npm -> node, cargo -> binary, ...).
+;; buffer.  Emacs starts each one as a session and process-group leader
+;; (its pid is the group's id), so stopping one stops whatever it
+;; spawned too (npm -> node, cargo -> binary, ...):
+;;
+;;   stop      SIGTERM to the group; until nothing in it is left, and
+;;             SIGKILL to what still is after `my/task-stop-timeout' (even
+;;             when the leader already went: npm quits, node lingers).
+;;             A group is only signalled while it still exists, so a
+;;             reused pid is never hit.
+;;   restart   the new run waits until the old one is entirely gone
+;;             (a server's port is free again) before it starts.
 
 (require 'cl-lib)
 (require 'seq)
@@ -30,7 +39,9 @@
   on-failure
   project         ; project root this task belongs to, or nil
   kind            ; `task' (runs and exits) or `server' (long-running)
-  url)            ; first local URL seen in the output
+  url             ; first local URL seen in the output
+  group           ; its process group (= its pid), once started
+  stopping)       ; non-nil while a stop waits for the group to go
 
 (defvar my/task--next-id 0
   "Next task execution ID.")
@@ -163,12 +174,13 @@ Windows (and the buffer's own point) that were at the end keep following."
 
 (cl-defun my/task-start (&key name command directory
                               on-success on-failure
-                              project kind)
+                              project kind wait-for)
   "Start an asynchronous task.
 
 COMMAND must be a list of strings.
 DIRECTORY defaults to `default-directory'.
 PROJECT is the project root the task belongs to; KIND is `task' or `server'.
+WAIT-FOR is tasks being stopped: this one starts once they're gone.
 
 Return the task object."
   (unless (and (listp command)
@@ -192,7 +204,6 @@ Return the task object."
                 :buffer buffer
                 :error-buffer error-buffer
                 :status 'pending
-                :started-at (current-time)
                 :on-success on-success
                 :on-failure on-failure
                 :project project
@@ -209,8 +220,32 @@ Return the task object."
                                     (abbreviate-file-name directory))
                             'face 'my/task-meta))))
 
+    (if (seq-every-p #'my/task-stopped-p wait-for)
+        (my/task--launch task)
+      (my/task--insert task "waiting for the previous run to stop…\n" 'my/task-meta)
+      (my/task--launch-when-stopped task wait-for))
+    task))
+
+(defun my/task--launch-when-stopped (task others)
+  "Start TASK once every one of OTHERS has stopped (at most a few seconds)."
+  (let ((deadline (+ (float-time) my/task-stop-timeout 3))
+        (timer nil))
+    (setq timer
+          (run-at-time 0.1 0.1
+                       (lambda ()
+                         (cond ((not (eq (my/task-status task) 'pending))
+                                (cancel-timer timer))      ; stopped while waiting
+                               ((or (seq-every-p #'my/task-stopped-p others)
+                                    (> (float-time) deadline))
+                                (cancel-timer timer)
+                                (my/task--launch task))))))))
+
+(defun my/task--launch (task)
+  "Start TASK's process (it's `pending')."
+  (let ((id (my/task-id task))
+        (error-buffer (my/task-error-buffer task)))
     (condition-case err
-        (let* ((default-directory (file-name-as-directory directory))
+        (let* ((default-directory (file-name-as-directory (my/task-directory task)))
                (process-environment (append my/task-environment process-environment))
                (err-proc
                 (make-pipe-process
@@ -227,54 +262,99 @@ Return the task object."
                (process
                 (make-process
                  :name (format "task-%d" id)
-                 :buffer buffer
+                 :buffer (my/task-buffer task)
                  :stderr err-proc
-                 :command command
+                 :command (my/task-command task)
                  :noquery t
                  :connection-type 'pipe
                  :filter (lambda (_proc string) (my/task--insert task string))
                  :sentinel #'my/task--sentinel)))
-          (setf (my/task-process task) process)
+          (setf (my/task-process task) process
+                (my/task-group task) (process-id process)
+                (my/task-started-at task) (current-time))
           (process-put process 'my/task task)
           (process-put process 'my/task-stderr err-proc)
           (my/task--set-status task 'running))
-
       (error
        (my/task--insert task (format "Failed to start: %s\n" (error-message-string err))
                         'my/task-stderr)
-       (my/task--finish task 'failed nil)))
-
-    task))
+       (my/task--finish task 'failed nil)))))
 
 (defun my/task-live-p (task)
   (eq (my/task-status task) 'running))
+
+;;; stopping: the whole process group, and only it
+
+(defun my/task--group-exists-p (group)
+  "Whether anything is left in process GROUP (signal 0 only asks)."
+  (and group (zerop (signal-process (- group) 0))))
+
+(defun my/task--group-is-ours-p (group)
+  "Whether GROUP is still a task's: a live process leads or belongs to a
+group and session both numbered GROUP (what Emacs made it), so a pid
+reused by something else since is never signalled."
+  (seq-some (lambda (pid)
+              (let ((attrs (process-attributes pid)))
+                (and (eql (alist-get 'pgrp attrs) group)
+                     (eql (alist-get 'sess attrs) group)
+                     (not (equal (alist-get 'state attrs) "Z")))))
+            (list-system-processes)))
+
+(defun my/task--signal-group (group signal)
+  (when (and group (my/task--group-exists-p group) (my/task--group-is-ours-p group))
+    (ignore-errors (signal-process (- group) signal))))
+
+(defun my/task-stopped-p (task)
+  "Whether nothing of TASK runs any more (its whole group is gone)."
+  (and (not (my/task-stopping task))
+       (not (and (my/task-process task) (process-live-p (my/task-process task))))))
+
+(defun my/task--stop (task)
+  "SIGTERM TASK's group, wait for all of it to go, SIGKILL what doesn't."
+  (let* ((process (my/task-process task))
+         (group (my/task-group task))
+         (start (float-time))
+         (killed nil)
+         (timer nil))
+    (setf (my/task-stopping task) t)
+    (my/task--signal-group group 'SIGTERM)
+    (setq timer
+          (run-at-time
+           0.1 0.1
+           (lambda ()
+             (let ((waited (- (float-time) start)))
+               (cond
+                ((not (or (process-live-p process) (my/task--group-exists-p group)))
+                 (cancel-timer timer)
+                 (setf (my/task-stopping task) nil)
+                 (my/task--changed task))
+                ((and (not killed) (> waited my/task-stop-timeout))
+                 (setq killed t)
+                 (my/task--signal-group group 'SIGKILL))
+                ((> waited (+ my/task-stop-timeout 2))
+                 ;; something can't be killed (stuck in the kernel): let go
+                 (cancel-timer timer)
+                 (when (process-live-p process) (delete-process process))
+                 (setf (my/task-stopping task) nil)
+                 (my/task--changed task)))))))))
 
 (defun my/task-cancel (task)
   "Stop TASK and everything it started."
   (interactive
    (list (my/task-read "Cancel task: ")))
-
-  (unless (eq (my/task-status task) 'running)
-    (user-error "Task is not running"))
-
-  ;; mark before terminating, so the sentinel cannot
-  ;; accidentally classify cancellation as failure
-  (my/task--finish task 'cancelled nil)
-
-  (when-let* ((process (my/task-process task))
-              (pid (process-id process)))
-    (when (process-live-p process)
-      ;; the task is a process-group leader: signal the whole group
-      (ignore-errors (signal-process (- pid) 'SIGTERM))
-      (run-at-time my/task-stop-timeout nil
-                   (lambda ()
-                     (when (process-live-p process)
-                       (ignore-errors (signal-process (- pid) 'SIGKILL))
-                       (delete-process process)))))))
+  (pcase (my/task-status task)
+    ;; waiting for an earlier run to stop: it just never starts
+    ('pending (my/task--finish task 'cancelled nil))
+    ('running
+     ;; marked first, so the sentinel doesn't call the stop a failure
+     (my/task--finish task 'cancelled nil)
+     (when (my/task-process task) (my/task--stop task)))
+    (_ (user-error "Task is not running"))))
 
 (defun my/task-restart (task)
-  "Stop TASK if running and start a fresh copy.  Return the new task."
-  (when (my/task-live-p task)
+  "Stop TASK if running and start a fresh copy once it's gone.
+Return the new task (`pending' until then)."
+  (when (memq (my/task-status task) '(running pending))
     (my/task-cancel task))
   (my/task-start :name (my/task-name task)
                  :command (my/task-command task)
@@ -282,7 +362,16 @@ Return the task object."
                  :project (my/task-project task)
                  :kind (my/task-kind task)
                  :on-success (my/task-on-success task)
-                 :on-failure (my/task-on-failure task)))
+                 :on-failure (my/task-on-failure task)
+                 :wait-for (list task)))
+
+(defun my/task--stop-all-on-exit ()
+  "Leaving Emacs: SIGTERM every running task's group (servers too)."
+  (dolist (task (my/task-all))
+    (when (and (my/task-live-p task) (my/task-group task))
+      (my/task--signal-group (my/task-group task) 'SIGTERM))))
+
+(add-hook 'kill-emacs-hook #'my/task--stop-all-on-exit)
 
 (defvar my/task--health)               ; http checks, further down
 
@@ -290,6 +379,8 @@ Return the task object."
   "Forget a finished TASK and kill its buffers."
   (when (my/task-live-p task)
     (user-error "Stop the task first"))
+  (unless (my/task-stopped-p task)
+    (user-error "It's still stopping"))
   (remhash (my/task-id task) my/task--registry)
   (remhash (my/task-id task) my/task--health)
   (dolist (b (list (my/task-buffer task) (my/task-error-buffer task)))

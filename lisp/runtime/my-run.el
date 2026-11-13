@@ -201,17 +201,22 @@
 (defun my/run-start (spec root)
   "Start configuration SPEC in ROOT (in the background) and return the task.
 One instance per configuration: an old one is stopped, old logs dropped."
-  (let ((command (plist-get spec :command)))
+  (let ((command (plist-get spec :command))
+        (stopping '()))
     (dolist (task (my/run--tasks root))
       (when (equal (my/task-command task) command)
-        (if (my/task-live-p task)
-            (my/task-cancel task)
-          (my/task-delete task))))
+        (cond ((memq (my/task-status task) '(running pending))
+               (my/task-cancel task)
+               (push task stopping))
+              ((not (my/task-stopped-p task)) (push task stopping))   ; still going
+              (t (my/task-delete task)))))
+    ;; the new run starts once the old one is gone (its port free again)
     (my/task-start :name (plist-get spec :name)
                    :command command
                    :directory root
                    :project root
-                   :kind (plist-get spec :kind))))
+                   :kind (plist-get spec :kind)
+                   :wait-for stopping)))
 
 (defun my/run-spec (spec root)
   "Run configuration SPEC in ROOT and show it in the Run panel.
@@ -664,7 +669,10 @@ the url (or the command)."
   "Remove all finished processes of this project."
   (interactive)
   (mapc #'my/task-delete
-        (seq-remove #'my/task-live-p (my/run--tasks my/run-panel--root))))
+        ;; ones still stopping stay until they're gone
+        (seq-filter (lambda (task) (and (not (my/task-live-p task)) (not (eq (my/task-status task) 'pending))
+                                        (my/task-stopped-p task)))
+                    (my/run--tasks my/run-panel--root))))
 
 (define-derived-mode my/run-panel-mode special-mode "Run"
   "Processes and run configurations of a project."
