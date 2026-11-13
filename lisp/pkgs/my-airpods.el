@@ -50,6 +50,22 @@
   "What the AirPods last said: plist with :name :address :mode :battery :ear,
 and :mic (their mic is the one in use).")
 
+(defvar my/airpods-case-file (locate-user-emacs-file "var/airpods-case.eld")
+  "Where the case's last seen battery is kept between Emacs sessions.")
+
+(defvar my/airpods--worn nil "Whether a bud was in an ear when last heard of.")
+(defvar my/ee-isolation-levels)         ; my-easyeffects
+
+(defvar my/airpods--case-seen
+  (ignore-errors (with-temp-buffer (insert-file-contents my/airpods-case-file)
+                                   (read (current-buffer))))
+  "The case's battery when last seen: (LEVEL STATUS TIME).")
+
+(defun my/airpods--save-case ()
+  (ignore-errors
+    (make-directory (file-name-directory my/airpods-case-file) t)
+    (with-temp-file my/airpods-case-file (prin1 my/airpods--case-seen (current-buffer)))))
+
 (defvar my/airpods--known nil
   "The paired AirPods as (ADDRESS . NAME), connected or not (for the tray).")
 
@@ -77,8 +93,15 @@ and :mic (their mic is the one in use).")
            (setq my/airpods--state
                  (plist-put my/airpods--state :battery
                             (mapcar (lambda (part) (cons (car part) (cdr part))) .battery)))
+           ;; the case only reports while it's open nearby: keep its last level
+           (pcase (alist-get 'case .battery)
+             ((and `(,level ,status) (guard (not (equal status "disconnected"))))
+              (setq my/airpods--case-seen (list level status (float-time)))
+              (my/airpods--save-case)))
            (my/airpods--battery-warnings))
-          (.ear (setq my/airpods--state (plist-put my/airpods--state :ear .ear)))))
+          (.ear (setq my/airpods--state (plist-put my/airpods--state :ear .ear)
+                      my/airpods--worn (and (member "in" .ear) t)))
+          (.micmode (setq my/airpods--state (plist-put my/airpods--state :micmode (intern .micmode))))))
   (my/airpods--changed))
 
 ;;; battery: told when a bud runs low
@@ -133,7 +156,7 @@ and :mic (their mic is the one in use).")
   "Talk to the AirPods NAME at ADDRESS."
   (my/airpods--stop)
   (setq my/airpods--state (list :name name :address address
-                                :mic (string-prefix-p "bluez_input." (or (my/audio-mic) "")))
+                                :mic (string-prefix-p "bluez_input." (or (my/audio-current-mic) "")))
         my/airpods--known (cons address name))
   (setq my/airpods--process
         (make-process :name "airpods" :noquery t :connection-type 'pipe
@@ -141,10 +164,12 @@ and :mic (their mic is the one in use).")
                       :filter #'my/airpods--filter
                       :sentinel (lambda (proc _)
                                   (unless (process-live-p proc)
+                                    ;; gone on its own (not stopped): the link dropped
                                     (when (eq proc my/airpods--process)
                                       (setq my/airpods--process nil
                                             my/airpods--state nil)
-                                      (my/airpods--changed))))))
+                                      (my/airpods--changed)
+                                      (my/airpods--dropped))))))
   (my/airpods--changed))
 
 (defun my/airpods--stop ()
@@ -170,13 +195,38 @@ and :mic (their mic is the one in use).")
           (when (string-match-p my/airpods-name-regexp (match-string 2))
             (throw 'found (cons (match-string 1) (match-string 2)))))))))
 
+;; dropped while you wear them: get them back.  Not when they went to the
+;; case or you let them go (d, or the Mac took them while they were out)
+(defvar my/airpods-reconnect t
+  "Non-nil: AirPods that drop while in your ears are connected again.")
+
+(defvar my/airpods--letting-go nil "Non-nil after you disconnected them on purpose.")
+(defvar my/airpods--tries nil "Reconnect tries since the drop: (COUNT . FIRST-TIME).")
+
+(defun my/airpods--dropped ()
+  "The AirPods went away: reconnect if they were being worn."
+  (when (and my/airpods-reconnect my/airpods--worn (not my/airpods--letting-go)
+             my/airpods--known)
+    (let ((tries (or my/airpods--tries (cons 0 (float-time)))))
+      ;; three tries within a minute, then leave it (they're probably elsewhere)
+      (when (and (< (car tries) 3) (< (- (float-time) (cdr tries)) 60))
+        (setq my/airpods--tries (cons (1+ (car tries)) (cdr tries)))
+        (run-at-time (* 3 (car my/airpods--tries)) nil
+                     (lambda ()
+                       (unless (my/airpods-connected-p)
+                         (let ((inhibit-message t)) (my/airpods-connect)))))))))
+
 (defun my/airpods-check ()
   "Start talking to the AirPods if they're connected (and stop if not)."
   (interactive)
   (let ((found (my/airpods--find)))
     (setq my/airpods--known (or found my/airpods--known (my/airpods--find "Paired")))
-    (cond ((and found (not (my/airpods-connected-p))) (my/airpods--start (car found) (cdr found)))
-          ((and (not found) my/airpods--process) (my/airpods--stop) (my/airpods--changed)))
+    (cond ((and found (not (my/airpods-connected-p)))
+           (setq my/airpods--tries nil
+                 my/airpods--letting-go nil)
+           (my/airpods--start (car found) (cdr found)))
+          ((and (not found) my/airpods--process)
+           (my/airpods--stop) (my/airpods--changed) (my/airpods--dropped)))
     (when (called-interactively-p 'any)
       (message (if found (format "AirPods: %s" (cdr found)) "No AirPods connected")))))
 
@@ -294,7 +344,7 @@ and :mic (their mic is the one in use).")
                               (cond ((string-prefix-p "bluez_input." name)
                                      (format "%s (call quality while it's on)"
                                              (or (plist-get my/airpods--state :name) "AirPods")))
-                                    ((equal name "easyeffects_source") "Easy Effects (your mic, cleaned up)")
+                                    ((equal name "easyeffects_source") "Easy Effects")
                                     ((and (stringp desc) (not (equal desc "(null)"))) desc)
                                     (t name))))))
                   (and json (ignore-errors
@@ -310,29 +360,70 @@ and :mic (their mic is the one in use).")
   (when-let ((address (plist-get my/airpods--state :address)))
     (concat "bluez_card." (replace-regexp-in-string ":" "_" address))))
 
+(declare-function my/ee-running-p "my-easyeffects")
+(declare-function my/ee-input "my-easyeffects")
+(declare-function my/ee-set-input "my-easyeffects")
+
+(defun my/audio-through-ee-p ()
+  "Whether your mic always goes through EasyEffects (it's installed): then
+the mic you pick is what EasyEffects listens to, and apps record Easy
+Effects Source, voice isolation and all."
+  (and (fboundp 'my/ee-input) (executable-find "easyeffects") t))
+
+(defvar my/airpods-mic-through-ee nil
+  "Non-nil: the AirPods' mic goes through EasyEffects too.  Off by default:
+the AirPods clean up their own mic on the buds, the K66 is the one that
+needs EasyEffects' voice isolation.")
+
+(defun my/audio--via-ee-p (name)
+  "Whether mic NAME goes through EasyEffects (wired ones always do)."
+  (and (my/audio-through-ee-p)
+       (or my/airpods-mic-through-ee (not (string-prefix-p "bluez_input." name)))))
+
+(defun my/audio-current-mic ()
+  "The mic really in use: what EasyEffects listens to when apps record it,
+else the default itself."
+  (let ((default (my/audio-mic)))
+    (if (and (equal default "easyeffects_source") (my/audio-through-ee-p))
+        (my/ee-input)
+      default)))
+
 (defun my/audio-use-mic (name)
-  "Make NAME the microphone (the AirPods' switches them to headset)."
-  (let ((card (my/audio--airpods-card))
-        (airpods (string-prefix-p "bluez_input." name)))
+  "Make NAME the microphone (the AirPods' switches them to headset).
+A wired one feeds EasyEffects, which apps record from (voice isolation);
+the AirPods' goes to apps as it is (see `my/airpods-mic-through-ee')."
+  (let* ((card (my/audio--airpods-card))
+         (airpods (string-prefix-p "bluez_input." name))
+         (ee (my/audio--via-ee-p name)))
     (when card
       (if airpods
           (progn
-            (unless (string-prefix-p "bluez_input." (or (my/audio-mic) ""))
-              (setq my/audio--mic-before (my/audio-mic)))
+            (unless (string-prefix-p "bluez_input." (or (my/audio-current-mic) ""))
+              (setq my/audio--mic-before (my/audio-current-mic)))
             (my/audio--pactl "set-card-profile" card "headset-head-unit"))
         ;; music quality again
         (my/audio--pactl "set-card-profile" card "a2dp-sink")))
-    (my/audio--pactl "set-default-source" name)
+    (if (not ee)
+        (my/audio--pactl "set-default-source" name)
+      (my/ee-set-input name)
+      ;; apps record what EasyEffects puts out
+      (unless (equal (my/audio-mic) "easyeffects_source")
+        (my/audio--pactl "set-default-source" "easyeffects_source")))
     ;; the tray shows it without asking pactl on every redisplay
     (setq my/airpods--state (plist-put my/airpods--state :mic airpods))
-    (message "Microphone: %s" (or (cdr (assoc name (my/audio-mics))) name))
+    (message "Microphone: %s%s" (or (cdr (assoc name (my/audio-mics))) name)
+             (if ee " (through EasyEffects)" ""))
     (my/airpods--changed)))
+
+(defun my/audio-mic-choices ()
+  "Mics to pick from: the real ones (EasyEffects' own output isn't one)."
+  (seq-remove (lambda (m) (equal (car m) "easyeffects_source")) (my/audio-mics)))
 
 (defun my/audio-pick-mic ()
   "Choose the microphone."
   (interactive)
-  (let* ((mics (my/audio-mics))
-         (now (my/audio-mic))
+  (let* ((mics (my/audio-mic-choices))
+         (now (my/audio-current-mic))
          (entries (mapcar (lambda (mic)
                             (cons (concat (my/airpods--icon "nf-md-microphone"
                                                             (if (equal (car mic) now) 'success 'shadow))
@@ -359,7 +450,7 @@ and :mic (their mic is the one in use).")
 
 (defun my/airpods--mic-entries ()
   "The AirPods menu's microphone lines."
-  (let* ((now (or (my/audio-mic) ""))
+  (let* ((now (or (my/audio-current-mic) ""))
          (on (string-prefix-p "bluez_input." now))
          (airpods (seq-find (lambda (m) (string-prefix-p "bluez_input." (car m))) (my/audio-mics))))
     (delq nil
@@ -376,7 +467,16 @@ and :mic (their mic is the one in use).")
                                                  'face 'completions-annotations))
                              (lambda () (my/audio-use-mic (car airpods))))))
                 (cons (concat (my/airpods--icon "nf-md-microphone" 'shadow) "  Microphone: choose…")
-                      #'my/audio-pick-mic)))))
+                      #'my/audio-pick-mic)
+                (and (my/audio-through-ee-p)
+                     (cons (concat (my/airpods--icon "nf-md-account_voice" 'shadow)
+                                   "  Voice isolation: "
+                                   (nth 1 (assq (my/ee-isolation) my/ee-isolation-levels)) "…"
+                                   (propertize "   EasyEffects, how much isn't you it takes out"
+                                               'face 'completions-annotations))
+                           #'my/ee-pick-isolation))))))
+
+(declare-function my/ee-pick-isolation "my-easyeffects")
 
 (add-hook 'my/airpods-menu-functions #'my/airpods--mic-entries)
 
@@ -478,6 +578,7 @@ connected), `connected' only while they are, nil never.")
   "Let the AirPods go (so the Mac or phone can have them)."
   (interactive)
   (when-let ((known my/airpods--known))
+    (setq my/airpods--letting-go t)     ; not a drop: don't reconnect
     (my/airpods--stop)
     (call-process "bluetoothctl" nil 0 nil "disconnect" (car known))
     (my/airpods--changed)))
@@ -487,7 +588,8 @@ connected), `connected' only while they are, nil never.")
 (defvar my/airpods-page-buffer "*AirPods*")
 
 (defvar my/airpods-page-sections '(my/airpods-page--status my/airpods-page--battery
-                                   my/airpods-page--modes my/airpods-page--mic)
+                                   my/airpods-page--modes my/airpods-page--mic
+                                   my/airpods-page--isolation my/airpods-page--mic-side)
   "What the AirPods page shows, top to bottom: functions inserting a
 section each.  Add yours, drop or reorder them.")
 
@@ -516,20 +618,40 @@ section each.  Add yours, drop or reorder them.")
                           'face 'shadow)
               "\n"))))
 
+(defun my/airpods--ago (time)
+  (let ((s (- (float-time) time)))
+    (cond ((< s 120) "just now")
+          ((< s 3600) (format "%d min ago" (/ s 60)))
+          ((< s 86400) (format "%dh ago" (/ s 3600)))
+          (t (format "%d days ago" (/ s 86400))))))
+
+(defun my/airpods-page--battery-row (label level status &optional low dim note)
+  (insert (format "    %-6s " label)
+          (propertize (make-string (round level 10) ?━)
+                      'face (cond (dim 'shadow) (low 'warning) (t 'success)))
+          (propertize (make-string (- 10 (round level 10)) ?─) 'face 'shadow)
+          (propertize (format " %3d%%%s" level (if (equal status "charging") " ⚡ charging" ""))
+                      'face (cond (dim 'shadow) (low 'warning) (t 'default)))
+          (if note (propertize (concat "   " note) 'face 'shadow) "")
+          "\n"))
+
 (defun my/airpods-page--battery ()
   (when-let ((battery (and (my/airpods-connected-p) (plist-get my/airpods--state :battery))))
     (my/airpods-page--heading "Battery")
-    (dolist (part '(left right case))
+    (dolist (part '(left right))
       (pcase (alist-get part battery)
-        (`(,level ,status)
-         (unless (equal status "disconnected")
-           (let ((low (and (not (eq part 'case)) (my/airpods--low-p level))))
-             (insert (format "    %-6s " (capitalize (symbol-name part)))
-                     (propertize (make-string (round level 10) ?━) 'face (if low 'warning 'success))
-                     (propertize (make-string (- 10 (round level 10)) ?─) 'face 'shadow)
-                     (propertize (format " %3d%%%s" level (if (equal status "charging") " ⚡ charging" ""))
-                                 'face (if low 'warning 'default))
-                     "\n"))))))))
+        ((and `(,level ,status) (guard (not (equal status "disconnected"))))
+         (my/airpods-page--battery-row (capitalize (symbol-name part)) level status
+                                       (my/airpods--low-p level)))))
+    ;; the case: live while it's open nearby, else when it was last seen
+    (pcase (alist-get 'case battery)
+      ((and `(,level ,status) (guard (not (equal status "disconnected"))))
+       (my/airpods-page--battery-row "Case" level status))
+      (_ (pcase my/airpods--case-seen
+           (`(,level ,status ,time)
+            (my/airpods-page--battery-row "Case" level status nil t
+                                          (concat "last seen " (my/airpods--ago time))))
+           (_ (insert (propertize "    Case   not seen yet: open it near the PC\n" 'face 'shadow))))))))
 
 (defun my/airpods-page--modes ()
   (when (my/airpods-connected-p)
@@ -543,11 +665,54 @@ section each.  Add yours, drop or reorder them.")
 
 (defun my/airpods-page--mic ()
   (when (my/airpods-connected-p)
-    (my/airpods-page--heading "Microphone")
-    (let ((now (my/audio-mic)))
-      (dolist (mic (my/audio-mics))
-        (my/airpods-page--row (cdr mic) (lambda () (my/audio-use-mic (car mic)))
+    (let ((ee (my/audio-through-ee-p))
+          (now (my/audio-current-mic)))
+      (my/airpods-page--heading "Microphone")
+      (dolist (mic (my/audio-mic-choices))
+        (my/airpods-page--row (concat (cdr mic)
+                                      (when ee
+                                        (propertize (if (my/audio--via-ee-p (car mic))
+                                                        "   → EasyEffects (voice isolation)"
+                                                      "   → apps as it is (cleaned on the buds)")
+                                                    'face 'shadow)))
+                              (lambda () (my/audio-use-mic (car mic)))
                               (equal (car mic) now))))))
+
+(declare-function my/ee-isolation "my-easyeffects")
+(declare-function my/ee-set-isolation "my-easyeffects")
+(defvar my/ee-isolation-levels)
+
+(defun my/airpods-page--isolation ()
+  "Voice isolation (EasyEffects), when your mic goes through it."
+  (when (my/audio-through-ee-p)
+    (my/airpods-page--heading "Voice isolation  (EasyEffects restarts: a second of quiet)")
+    (let ((now (my/ee-isolation)))
+      (pcase-dolist (`(,level ,label ,what) my/ee-isolation-levels)
+        (my/airpods-page--row (concat (capitalize label) (propertize (concat "   " what) 'face 'shadow))
+                              (lambda () (my/ee-set-isolation level))
+                              (eq level now))))))
+
+(defconst my/airpods-mic-sides
+  '((auto  "automatic" "whichever bud is in your ear")
+    (right "right"     "always the right bud")
+    (left  "left"      "always the left bud")))
+
+(defun my/airpods-page--mic-side ()
+  (when (my/airpods-connected-p)
+    (my/airpods-page--heading "AirPods mic")
+    (let ((now (or (plist-get my/airpods--state :micmode) 'auto)))
+      (pcase-dolist (`(,side ,label ,what) my/airpods-mic-sides)
+        (my/airpods-page--row (concat (capitalize label) (propertize (concat "   " what) 'face 'shadow))
+                              (lambda () (my/airpods-set-mic-side side))
+                              (eq side now))))))
+
+(defun my/airpods-set-mic-side (side)
+  "Which bud's mic the AirPods use: auto, right or left."
+  (my/airpods--require)
+  (process-send-string my/airpods--process (format "micmode %s\n" side))
+  (setq my/airpods--state (plist-put my/airpods--state :micmode side))
+  (message "AirPods mic: %s" (nth 1 (assq side my/airpods-mic-sides)))
+  (my/airpods--changed))
 
 (defun my/airpods-page--render ()
   (when-let ((buffer (get-buffer my/airpods-page-buffer)))

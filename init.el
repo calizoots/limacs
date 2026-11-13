@@ -70,6 +70,7 @@
 (require 'my-claude)
 (require 'my-claude-follow)
 (require 'my-music)
+(require 'my-easyeffects)
 (require 'my-airpods)
 (require 'my-mail)
 (require 'my-search)

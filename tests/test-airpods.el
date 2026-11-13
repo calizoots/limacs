@@ -112,20 +112,31 @@ for line in sys.stdin:
                    ('("get-default-source") (concat default "\n"))
                    (`("set-default-source" ,name) (setq default name) ""))))
               ((symbol-function 'my/music-page-refresh) #'ignore))
-      ;; monitors aren't microphones; each has a plain name
-      (should (equal (mapcar #'cdr (my/audio-mics))
-                     '("K66 Analog Stereo" "Easy Effects (your mic, cleaned up)"
-                       "Blut's AirPods (call quality while it's on)")))
-      ;; walk away: the AirPods' mic, headset profile first
-      (my/audio-use-mic "bluez_input.1C:77:54:67:15:46")
-      (should (member '("set-card-profile" "bluez_card.1C_77_54_67_15_46" "headset-head-unit") calls))
-      (should (equal default "bluez_input.1C:77:54:67:15:46"))
-      (should (equal my/audio--mic-before "easyeffects_source"))
-      ;; back: music quality, and the mic you had
-      (setq calls nil)
-      (my/audio-mic-back)
-      (should (member '("set-card-profile" "bluez_card.1C_77_54_67_15_46" "a2dp-sink") calls))
-      (should (equal default "easyeffects_source")))))
+      ;; monitors aren't microphones, nor is EasyEffects' own output
+      (should (equal (mapcar #'cdr (my/audio-mic-choices))
+                     '("K66 Analog Stereo" "Blut's AirPods (call quality while it's on)")))
+      ;; with EasyEffects: whichever you pick feeds it, apps stay on its output
+      (let ((ee-input "alsa_input.usb-K66"))
+        (cl-letf (((symbol-function 'my/audio-through-ee-p) (lambda () t))
+                  ((symbol-function 'my/ee-input) (lambda () ee-input))
+                  ((symbol-function 'my/ee-set-input) (lambda (name) (setq ee-input name))))
+          ;; walk away: the AirPods' mic, headset profile first, straight
+          ;; to apps (they clean their own mic); EasyEffects keeps the K66
+          (my/audio-use-mic "bluez_input.1C:77:54:67:15:46")
+          (should (member '("set-card-profile" "bluez_card.1C_77_54_67_15_46" "headset-head-unit") calls))
+          (should (equal default "bluez_input.1C:77:54:67:15:46"))
+          (should (equal ee-input "alsa_input.usb-K66"))
+          (should (equal my/audio--mic-before "alsa_input.usb-K66"))
+          ;; back: music quality, EasyEffects on the K66 again
+          (setq calls nil)
+          (my/audio-mic-back)
+          (should (member '("set-card-profile" "bluez_card.1C_77_54_67_15_46" "a2dp-sink") calls))
+          (should (equal ee-input "alsa_input.usb-K66"))
+          (should (equal default "easyeffects_source"))))
+      ;; no EasyEffects: the mic itself becomes the default
+      (cl-letf (((symbol-function 'my/audio-through-ee-p) #'ignore))
+        (my/audio-use-mic "alsa_input.usb-K66")
+        (should (equal default "alsa_input.usb-K66"))))))
 
 (require 'modeline)
 
@@ -136,6 +147,7 @@ for line in sys.stdin:
                                  :battery '((left 18 "discharging") (right 55 "discharging") (case 0 "disconnected"))
                                  :ear '("in" "in")))
         (my/airpods-low-battery '(20 10))
+        (my/airpods--case-seen nil)
         (my/airpods-tray t))
     (unwind-protect
         (progn
@@ -151,6 +163,8 @@ for line in sys.stdin:
           ;; the page: battery, modes (current marked), mic
           (cl-letf (((symbol-function 'my/audio-mics) (lambda () '(("k66" . "K66 Analog Stereo"))))
                     ((symbol-function 'my/audio-mic) (lambda () "k66"))
+                    ;; not the real EasyEffects' settings
+                    ((symbol-function 'my/audio-through-ee-p) #'ignore)
                     ((symbol-function 'display-buffer-in-side-window) (lambda (b _) (display-buffer b))))
             (save-window-excursion
               (my/airpods-page)
@@ -158,7 +172,8 @@ for line in sys.stdin:
                 (should (string-match-p "Left .* 18%" (buffer-string)))
                 (should (string-match-p "● n  Noise cancellation" (buffer-string)))
                 (should (string-match-p "● K66 Analog Stereo" (buffer-string)))
-                (should-not (string-match-p "Case" (buffer-string))))   ; not with them
+                ;; the case isn't with them and was never seen
+                (should (string-match-p "Case   not seen yet" (buffer-string))))
               (kill-buffer my/airpods-page-buffer))))
       (delete-process my/airpods--process))
     ;; away: a dim icon, still a way to the page
@@ -167,6 +182,38 @@ for line in sys.stdin:
                               (get-text-property 0 'help-echo (my/airpods-tray-icon))))
       (let ((my/airpods-tray 'connected))
         (should-not (my/airpods-tray-icon))))))
+
+(ert-deftest airpods/a-drop-while-worn-reconnects-a-few-times ()
+  (let ((my/airpods-reconnect t) (my/airpods--worn t) (my/airpods--letting-go nil)
+        (my/airpods--tries nil) (my/airpods--known '("1C:77" . "AirPods"))
+        (scheduled 0))
+    (cl-letf (((symbol-function 'run-at-time) (lambda (&rest _) (cl-incf scheduled))))
+      (dotimes (_ 5) (my/airpods--dropped))
+      (should (= scheduled 3))                    ; three tries, then it stops
+      ;; in the case, or let go on purpose: no reconnecting
+      (setq scheduled 0 my/airpods--tries nil my/airpods--worn nil)
+      (my/airpods--dropped)
+      (setq my/airpods--worn t my/airpods--letting-go t)
+      (my/airpods--dropped)
+      (should (= scheduled 0)))))
+
+(ert-deftest airpods/the-case-battery-is-kept-when-it-goes ()
+  (let ((my/airpods--case-seen nil) (inhibit-message t))
+    (cl-letf (((symbol-function 'my/airpods--changed) #'ignore))
+      (my/airpods--event '((battery (left 80 "discharging") (case 62 "discharging"))))
+      (should (equal (seq-take my/airpods--case-seen 2) '(62 "discharging")))
+      ;; the case closed, away: the last level stays
+      (my/airpods--event '((battery (left 79 "discharging") (case 0 "disconnected"))))
+      (should (equal (car my/airpods--case-seen) 62))
+      (should (file-exists-p my/airpods-case-file)))))
+
+(ert-deftest airpods/the-k66-feeds-easyeffects-the-airpods-go-direct ()
+  (let ((my/airpods-mic-through-ee nil))
+    (cl-letf (((symbol-function 'my/audio-through-ee-p) (lambda () t)))
+      (should (my/audio--via-ee-p "alsa_input.usb-K66"))
+      (should-not (my/audio--via-ee-p "bluez_input.1C:77:54:67:15:46"))
+      (let ((my/airpods-mic-through-ee t))
+        (should (my/audio--via-ee-p "bluez_input.1C:77:54:67:15:46"))))))
 
 (ert-deftest airpods/found-among-connected-devices ()
   (cl-letf (((symbol-function 'call-process)

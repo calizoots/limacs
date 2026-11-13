@@ -35,7 +35,9 @@
       emms-history-file (expand-file-name "emms/history" my-test-sandbox)
       emms-cache-file (expand-file-name "emms/cache" my-test-sandbox)
       emms-player-mpv-ipc-socket (expand-file-name "emms/mpv-ipc.sock" my-test-sandbox)
-      my/music-state-directory (expand-file-name "music/" my-test-sandbox))
+      my/music-state-directory (expand-file-name "music/" my-test-sandbox)
+      ;; the AirPods case's last battery
+      my/airpods-case-file (expand-file-name "airpods-case.eld" my-test-sandbox))
 
 ;; never show up as a media player on the desktop
 (advice-add 'emms-mpris-enable :override #'ignore)

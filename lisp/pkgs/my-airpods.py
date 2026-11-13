@@ -8,12 +8,14 @@ connected as headphones), then:
 
   reads commands on stdin, one per line:
     mode off | anc | transparency | adaptive
+    micmode auto | right | left       which bud's mic (auto: the one in)
 
   prints what the AirPods report on stdout, one JSON object per line:
     {"connected": true}
     {"mode": "anc"}
     {"battery": {"left": [87, "discharging"], "right": [...], "case": [...]}}
     {"ear": ["in", "out"]}            primary bud, then the other
+    {"micmode": "auto"}
     {"error": "..."}                  then it exits
 
 The packets are from LibrePods' notes (docs/AAP Definitions.md, captured
@@ -40,9 +42,23 @@ STATUS = {0: "unknown", 1: "charging", 2: "discharging", 4: "disconnected"}
 EAR = {0: "in", 1: "out", 2: "case"}
 
 
+MIC_SIDES = {"auto": 0, "right": 1, "left": 2}
+MIC_SIDE_NAMES = {v: k for k, v in MIC_SIDES.items()}
+
+
+def control_packet(identifier, value):
+    """A control command (opcode 9): IDENTIFIER set to VALUE."""
+    return bytes([0x04, 0x00, 0x04, 0x00, 0x09, 0x00, identifier, value, 0x00, 0x00, 0x00])
+
+
 def mode_packet(name):
     """The packet that switches the noise control to mode NAME."""
-    return bytes([0x04, 0x00, 0x04, 0x00, 0x09, 0x00, 0x0D, MODES[name], 0x00, 0x00, 0x00])
+    return control_packet(0x0D, MODES[name])
+
+
+def mic_side_packet(name):
+    """Which bud's mic: auto (the one in your ear), right or left."""
+    return control_packet(0x01, MIC_SIDES[name])
 
 
 def parse(packet):
@@ -53,6 +69,9 @@ def parse(packet):
     if opcode == 0x09 and packet[6] == 0x0D and len(packet) >= 8:
         name = MODE_NAMES.get(packet[7])
         return {"mode": name} if name else None
+    if opcode == 0x09 and packet[6] == 0x01 and len(packet) >= 8:
+        name = MIC_SIDE_NAMES.get(packet[7])
+        return {"micmode": name} if name else None
     if opcode == 0x04:
         count = packet[6]
         battery = {}
@@ -106,6 +125,8 @@ def main(address):
                 words = command.split()
                 if len(words) == 2 and words[0] == "mode" and words[1] in MODES:
                     sock.send(mode_packet(words[1]))
+                elif len(words) == 2 and words[0] == "micmode" and words[1] in MIC_SIDES:
+                    sock.send(mic_side_packet(words[1]))
 
 
 if __name__ == "__main__":
