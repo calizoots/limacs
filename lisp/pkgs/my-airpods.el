@@ -456,9 +456,20 @@ recording Easy Effects Source: voice isolation for every mic."
       (message "Microphone: %s" (or (cdr (assoc name (my/audio-mics))) name)))
     (my/airpods--changed)))
 
+(defvar my/audio-offer-airpods-mic nil
+  "Non-nil: the AirPods' mic is one of the mics to pick.
+Off: their mic needs the headset profile, whose audio link (SCO) this
+PC's MediaTek Bluetooth breaks (\"corrupted SCO packet\"): silence both
+ways, and the link can drop.  Turn it on with a Bluetooth that handles
+headset audio (or once a kernel update fixes it).")
+
 (defun my/audio-mic-choices ()
-  "Mics to pick from: the real ones (EasyEffects' own output isn't one)."
-  (seq-remove (lambda (m) (equal (car m) "easyeffects_source")) (my/audio-mics)))
+  "Mics to pick from: the real ones (EasyEffects' own output isn't one;
+the AirPods' only when `my/audio-offer-airpods-mic')."
+  (seq-remove (lambda (m) (or (equal (car m) "easyeffects_source")
+                              (and (not my/audio-offer-airpods-mic)
+                                   (string-prefix-p "bluez_input." (car m)))))
+              (my/audio-mics)))
 
 (defun my/audio-pick-mic ()
   "Choose the microphone."
@@ -493,7 +504,7 @@ recording Easy Effects Source: voice isolation for every mic."
   "The AirPods menu's microphone lines."
   (let* ((now (or (my/audio-current-mic) ""))
          (on (string-prefix-p "bluez_input." now))
-         (airpods (seq-find (lambda (m) (string-prefix-p "bluez_input." (car m))) (my/audio-mics))))
+         (airpods (seq-find (lambda (m) (string-prefix-p "bluez_input." (car m))) (my/audio-mic-choices))))
     (delq nil
           (list (if on
                     (cons (concat (my/airpods--icon "nf-md-microphone" 'success)

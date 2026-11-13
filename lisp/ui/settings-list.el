@@ -871,6 +871,12 @@
   :default '(anc transparency adaptive)
   :var 'my/airpods-cycle)
 
+(my/defsetting 'airpods-offer-mic
+  :section "AirPods" :title "Offer their mic" :type 'toggle
+  :doc "Off: this PC's Bluetooth breaks headset audio (corrupted SCO), so their mic gives silence. On with a Bluetooth that handles it."
+  :default nil
+  :var 'my/audio-offer-airpods-mic)
+
 (my/defsetting 'airpods-reconnect
   :section "AirPods" :title "Reconnect when they drop" :type 'toggle
   :doc "If they drop while in your ears, they're connected again (three tries). Not from the case, or after you let them go."

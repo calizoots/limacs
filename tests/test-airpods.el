@@ -129,9 +129,13 @@ for line in sys.stdin:
                                         ("easyeffects_source" 5197) (_ 58))))
                     ""))))
               ((symbol-function 'my/music-page-refresh) #'ignore))
-      ;; monitors aren't microphones, nor is EasyEffects' own output
-      (should (equal (mapcar #'cdr (my/audio-mic-choices))
-                     '("K66 Analog Stereo" "Blut's AirPods (call quality while it's on)")))
+      ;; monitors aren't microphones, nor is EasyEffects' own output; the
+      ;; AirPods' only when offered (this PC's Bluetooth breaks headset audio)
+      (let ((my/audio-offer-airpods-mic nil))
+        (should (equal (mapcar #'cdr (my/audio-mic-choices)) '("K66 Analog Stereo"))))
+      (let ((my/audio-offer-airpods-mic t))
+        (should (equal (mapcar #'cdr (my/audio-mic-choices))
+                       '("K66 Analog Stereo" "Blut's AirPods (call quality while it's on)"))))
       ;; with EasyEffects: whichever you pick feeds it (patched live), apps
       ;; stay on its output, voice isolation for every mic
       (let ((ee-input "alsa_input.usb-K66"))
