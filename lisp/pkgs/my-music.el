@@ -905,12 +905,7 @@ file is named and tagged with those instead of the uploader's."
                             (emms-repeat-playlist "repeat all")
                             (t "repeat off"))
                       'face (if emms-repeat-playlist 'default 'shadow))
-          "\n"
-          ;; AirPods, while connected: their mode and batteries
-          (if-let ((airpods (and (fboundp 'my/airpods-summary) (my/airpods-summary))))
-              (concat "  " (propertize "🎧 " 'face 'shadow) airpods
-                      (propertize "   N next mode · SPC m h pick" 'face 'shadow) "\n")
-            "")))
+          "\n"))
 
 (defun my/music-page--render ()
   "Redraw the music page, keeping point on the same item."
