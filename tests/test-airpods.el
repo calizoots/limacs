@@ -63,6 +63,37 @@ for line in sys.stdin:
           (my/airpods--stop))
         (should-not (my/airpods-connected-p))))))
 
+(ert-deftest airpods/the-menu-picks-a-mode ()
+  (let ((my/airpods--state (list :name "AirPods" :mode 'anc))
+        (my/airpods-menu-functions nil)
+        (set nil))
+    (cl-letf (((symbol-function 'my/airpods--require) #'ignore)
+              ((symbol-function 'my/with-vertico) (lambda (f) (funcall f)))
+              ((symbol-function 'my/airpods-set-mode) (lambda (m) (setq set m)))
+              ((symbol-function 'completing-read)
+               (lambda (_prompt table &rest _)
+                 (let ((all (all-completions "" table)))
+                   (should (= (length all) 4))
+                   ;; the current one says so
+                   (should (seq-find (lambda (c) (string-match-p "Noise cancellation.*now" c)) all))
+                   (seq-find (lambda (c) (string-match-p "Transparency" c)) all)))))
+      (my/airpods-menu)
+      (should (eq set 'transparency)))))
+
+(ert-deftest airpods/a-low-bud-warns-once-per-level ()
+  (let ((my/airpods--warned nil) (warnings '())
+        (my/airpods--state (list :ear '("in" "in"))))
+    (cl-letf (((symbol-function 'my/airpods--warn) (lambda (text) (push text warnings))))
+      (dolist (left '(22 19 18 17 9 8))
+        (setq my/airpods--state (plist-put my/airpods--state :battery
+                                           `((left ,left "discharging") (right 55 "discharging"))))
+        (my/airpods--battery-warnings))
+      (should (equal (reverse warnings) '("Left bud at 19%" "Left bud at 9%")))
+      ;; charged: it can warn again
+      (setq my/airpods--state (plist-put my/airpods--state :battery '((left 40 "charging"))))
+      (my/airpods--battery-warnings)
+      (should-not (alist-get 'left my/airpods--warned)))))
+
 (ert-deftest airpods/found-among-connected-devices ()
   (cl-letf (((symbol-function 'call-process)
              (lambda (&rest _)

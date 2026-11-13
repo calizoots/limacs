@@ -67,9 +67,46 @@
           (.battery
            (setq my/airpods--state
                  (plist-put my/airpods--state :battery
-                            (mapcar (lambda (part) (cons (car part) (cdr part))) .battery))))
+                            (mapcar (lambda (part) (cons (car part) (cdr part))) .battery)))
+           (my/airpods--battery-warnings))
           (.ear (setq my/airpods--state (plist-put my/airpods--state :ear .ear)))))
   (my/airpods--changed))
+
+;;; battery: told when a bud runs low
+;; ---------------------------------------------------------------------
+
+(defvar my/airpods-low-battery '(20 10)
+  "Levels (percent) at which a bud that's in use warns, once each.")
+
+(defvar my/airpods--warned nil
+  "(PART . LEVEL) already warned about; a bud charged back up forgets it.")
+
+(declare-function notifications-notify "notifications")
+
+(defun my/airpods--warn (text)
+  (message "AirPods: %s" text)
+  (when (and (featurep 'dbus) (require 'notifications nil t))
+    (ignore-errors (notifications-notify :title "AirPods" :body text
+                                         :app-icon "audio-headphones" :urgency 'normal))))
+
+(defun my/airpods--battery-warnings ()
+  "Warn once per level when a bud (not charging, not in the case) runs low."
+  (let ((ear (plist-get my/airpods--state :ear)))
+    (dolist (part '(left right))
+      (pcase (alist-get part (plist-get my/airpods--state :battery))
+        (`(,level ,status)
+         (let ((warned (alist-get part my/airpods--warned)))
+           (cond
+            ;; charged back up (or charging): forget, warn again next time
+            ((or (equal status "charging") (and warned (> level (+ warned 5))))
+             (setf (alist-get part my/airpods--warned nil t) nil))
+            ((equal status "discharging")
+             (when-let ((threshold (seq-find (lambda (n) (and (<= level n)
+                                                              (or (null warned) (< n warned))))
+                                             (sort (copy-sequence my/airpods-low-battery) #'<))))
+               (unless (equal ear '("case" "case"))
+                 (setf (alist-get part my/airpods--warned) threshold)
+                 (my/airpods--warn (format "%s bud at %d%%" (capitalize (symbol-name part)) level))))))))))))
 
 (defun my/airpods--filter (proc string)
   "Read the helper's lines (one JSON object each)."
@@ -161,15 +198,51 @@
   (message "AirPods: %s" (nth 2 (assq mode my/airpods-modes)))
   (my/airpods--changed))
 
-(defun my/airpods-noise ()
-  "Pick the AirPods' noise control mode, with one key."
+(declare-function my/with-vertico "my-vertico")
+(declare-function nerd-icons-mdicon "nerd-icons")
+
+(defconst my/airpods-mode-icons
+  '((off . "nf-md-headphones") (anc . "nf-md-headphones_settings")
+    (transparency . "nf-md-ear_hearing") (adaptive . "nf-md-tune_variant"))
+  "An icon for each noise control mode (Material icons).")
+
+(defun my/airpods--icon (name &optional face)
+  (or (ignore-errors (nerd-icons-mdicon name :face face)) ""))
+
+(defvar my/airpods-menu-functions nil
+  "Functions adding entries to the AirPods menu: each returns a list of
+\(LABEL . COMMAND), LABEL already dressed (icons, annotations).")
+
+(defun my/airpods--mode-entries ()
+  (let ((now (plist-get my/airpods--state :mode)))
+    (mapcar (pcase-lambda (`(,mode ,_key ,label ,what))
+              (cons (concat (my/airpods--icon (alist-get mode my/airpods-mode-icons)
+                                              (if (eq mode now) 'success 'shadow))
+                            "  " (capitalize label)
+                            (propertize (concat "   " what (if (eq mode now) " · now" ""))
+                                        'face 'completions-annotations))
+                    (lambda () (my/airpods-set-mode mode))))
+            my/airpods-modes)))
+
+(defun my/airpods-menu ()
+  "The AirPods menu: noise control, and what else is hooked in (mic, sound)."
   (interactive)
   (my/airpods--require)
-  (let ((answer (read-multiple-choice
-                 (format "AirPods (now %s)"
-                         (or (nth 2 (assq (plist-get my/airpods--state :mode) my/airpods-modes)) "?"))
-                 (mapcar #'cdr my/airpods-modes))))
-    (my/airpods-set-mode (car (seq-find (lambda (m) (eq (nth 1 m) (car answer))) my/airpods-modes)))))
+  (let* ((entries (append (my/airpods--mode-entries)
+                          (apply #'append (mapcar #'funcall my/airpods-menu-functions))))
+         (pick (lambda ()
+                 (interactive)
+                 (let* ((choice (completing-read
+                                 (format "%s: " (or (my/airpods-summary) "AirPods"))
+                                 (lambda (string pred action)
+                                   (if (eq action 'metadata)
+                                       '(metadata (display-sort-function . identity))
+                                     (complete-with-action action entries string pred)))
+                                 nil t)))
+                   (funcall (cdr (assoc choice entries)))))))
+    (if (fboundp 'my/with-vertico) (my/with-vertico pick) (funcall pick))))
+
+(defalias 'my/airpods-noise #'my/airpods-menu)
 
 (defun my/airpods-next-mode ()
   "The next noise control mode, like squeezing the stem."
@@ -202,7 +275,7 @@
 (defvar my/music-mode-map)
 
 (with-eval-after-load 'evil
-  (evil-define-key 'normal 'global (kbd "<leader>mh") #'my/airpods-noise)
+  (evil-define-key 'normal 'global (kbd "<leader>mh") #'my/airpods-menu)
   (with-eval-after-load 'my-music
     (evil-define-key 'normal my/music-mode-map "N" #'my/airpods-next-mode)))
 

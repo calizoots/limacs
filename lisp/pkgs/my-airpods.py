@@ -74,6 +74,9 @@ def say(obj):
     sys.stdout.flush()
 
 
+DEBUG = False                           # --debug: every packet, raw, on stderr
+
+
 def main(address):
     sock = socket.socket(socket.AF_BLUETOOTH, socket.SOCK_SEQPACKET, socket.BTPROTO_L2CAP)
     sock.settimeout(10)
@@ -90,6 +93,8 @@ def main(address):
             if not packet:
                 say({"error": "the AirPods went away"})
                 return
+            if DEBUG:
+                sys.stderr.write("got " + packet.hex(" ") + "\n")
             event = parse(packet)
             if event:
                 say(event)
@@ -104,6 +109,9 @@ def main(address):
 
 
 if __name__ == "__main__":
+    if "--debug" in sys.argv:
+        DEBUG = True
+        sys.argv.remove("--debug")
     if len(sys.argv) != 2:
         sys.exit(__doc__)
     try:
