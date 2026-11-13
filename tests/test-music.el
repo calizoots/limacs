@@ -191,4 +191,17 @@
         (my-test-plain-windows)
         (clrhash my/music--lyrics)))))
 
+(ert-deftest music/the-line-youre-on-has-no-colour-band ()
+  (with-temp-buffer
+    (my/music-match-mode)
+    (should hl-line-mode)
+    ;; hl-line points at Music's own face, which is the background
+    (should (assq 'hl-line face-remapping-alist))
+    (should (equal (face-background 'my/music-current nil t) (face-background 'default nil t))))
+  ;; turned on: the theme's colour
+  (let ((my/music-line-highlight t))
+    (my/music-apply-theme)
+    (should (eq (face-attribute 'my/music-current :background) 'unspecified)))
+  (my/music-apply-theme))
+
 ;;; test-music.el ends here

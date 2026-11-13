@@ -828,6 +828,13 @@
   :var 'my/music-directory)
 
 (my/defsetting 'music-output
+(my/defsetting 'music-line-highlight
+  :section "Music" :title "Colour the line you're on" :type 'toggle
+  :doc "Off: no colour band on the selected line (the cursor stays)."
+  :var 'my/music-line-highlight
+  :set (lambda (on) (setq my/music-line-highlight on)
+         (when (fboundp 'my/music-apply-theme) (my/music-apply-theme))))
+
   :section "Music" :title "Output" :type 'choice :default nil
   :doc "Which speakers, headphones or device the music plays through."
   :choices (lambda () (and (fboundp 'my/music--outputs) (my/music--outputs)))

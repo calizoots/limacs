@@ -1147,12 +1147,34 @@ panel's title bar.  HINTS are cut to fit the window, never the buttons."
      ("nf-cod-library" "≡" "Library  (l)" my/music-library)
      ("nf-cod-question" "?" "Every key  (?)" my/music-help))))
 
+;; the line you're on: no colour band, whatever the theme (the cursor, and
+;; any border or underline the theme gives it, stay)
+
+(defvar my/music-line-highlight nil
+  "Non-nil: the line you're on in Music gets the theme's highlight colour.")
+
+(defface my/music-current '((t)) "The line you're on in Music.")
+
+(defun my/music-apply-theme (&rest _)
+  (set-face-attribute 'my/music-current nil
+                      :background (if my/music-line-highlight
+                                      'unspecified
+                                    (face-background 'default nil t))))
+
+(defun my/music--line-setup ()
+  (face-remap-add-relative 'hl-line 'my/music-current)
+  (hl-line-mode 1))
+
+(my/music-apply-theme)
+(dolist (fn '(load-theme enable-theme disable-theme))
+  (advice-add fn :after #'my/music-apply-theme))
+
 (define-derived-mode my/music-mode special-mode "Music"
   "What's playing, the queue and playlists."
   (setq-local truncate-lines t)
   (setq-local revert-buffer-function (lambda (&rest _) (my/music-page--render)))
   (setq header-line-format '(:eval (my/music-page--title)))
-  (hl-line-mode 1)
+  (my/music--line-setup)
   ;; drop an image here to make it the cover of the track at point
   (setq-local dnd-protocol-alist
               (append '(("^file:" . my/music-page--drop) ("^https?://" . my/music-page--drop))
@@ -2322,7 +2344,7 @@ note: tracks are lists themselves, so playlist rows are tagged with :row."
   (setq my/music-lib--marks (make-hash-table :test #'eq))
   (setq-local truncate-lines t)
   (tabulated-list-init-header)
-  (hl-line-mode 1))
+  (my/music--line-setup))
 
 (defun my/music--open-view (playlist &optional artist)
   "Show the library (or PLAYLIST file), optionally only ARTIST."
@@ -2924,7 +2946,7 @@ note: tracks are lists themselves, so playlist rows are tagged with :row."
 (define-derived-mode my/music-match-mode special-mode "Match"
   "Match Spotify songs to YouTube / SoundCloud uploads."
   (setq-local truncate-lines t)
-  (hl-line-mode 1))
+  (my/music--line-setup))
 
 ;;; emms setup
 ;; ---------------------------------------------------------------------
