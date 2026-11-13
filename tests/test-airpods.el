@@ -259,6 +259,22 @@ for line in sys.stdin:
         (should-not (my/airpods-page-shown-p))))
     (kill-buffer my/airpods-page-buffer)))
 
+(ert-deftest airpods/debug-logs-every-packet ()
+  (let ((command nil) (my/airpods-debug nil) (inhibit-message t))
+    (cl-letf (((symbol-function 'make-process)
+               (lambda (&rest args) (setq command (plist-get args :command)) nil))
+              ((symbol-function 'my/audio-current-mic) #'ignore)
+              ((symbol-function 'my/airpods--changed) #'ignore))
+      (my/airpods--start "1C:77" "AirPods")
+      (should (equal (car command) "python3"))
+      (my/airpods-debug)                 ; on: not connected, nothing restarted
+      (my/airpods--start "1C:77" "AirPods")
+      (should (equal (seq-take command 2) '("sh" "-c")))
+      (should (string-match-p "--debug 1C:77 2>>.*airpods-debug.log" (nth 2 command)))
+      (should (file-exists-p my/airpods-debug-log))
+      (my/airpods-debug)
+      (should-not my/airpods-debug))))
+
 (ert-deftest airpods/found-among-connected-devices ()
   (cl-letf (((symbol-function 'call-process)
              (lambda (&rest _)

@@ -68,6 +68,12 @@ and :mic (their mic is the one in use).")
     (make-directory (file-name-directory my/airpods-case-file) t)
     (with-temp-file my/airpods-case-file (prin1 my/airpods--case-seen (current-buffer)))))
 
+(defvar my/airpods-debug nil
+  "Non-nil: every raw packet the AirPods send goes to `my/airpods-debug-log'.")
+
+(defvar my/airpods-debug-log (locate-user-emacs-file "var/airpods-debug.log")
+  "Where `my/airpods-debug' writes what the AirPods send.")
+
 (defvar my/airpods--known nil
   "The paired AirPods as (ADDRESS . NAME), connected or not (for the tray).")
 
@@ -162,7 +168,14 @@ and :mic (their mic is the one in use).")
         my/airpods--known (cons address name))
   (setq my/airpods--process
         (make-process :name "airpods" :noquery t :connection-type 'pipe
-                      :command (list "python3" "-I" my/airpods-helper address)
+                      :command (if my/airpods-debug
+                                   ;; every raw packet appended to the log too
+                                   (list "sh" "-c"
+                                         (format "exec python3 -I %s --debug %s 2>>%s"
+                                                 (shell-quote-argument my/airpods-helper)
+                                                 (shell-quote-argument address)
+                                                 (shell-quote-argument my/airpods-debug-log)))
+                                 (list "python3" "-I" my/airpods-helper address))
                       :filter #'my/airpods--filter
                       :sentinel (lambda (proc _)
                                   (unless (process-live-p proc)
@@ -219,6 +232,22 @@ and :mic (their mic is the one in use).")
                      (lambda ()
                        (unless (my/airpods-connected-p)
                          (let ((inhibit-message t)) (my/airpods-connect)))))))))
+
+(defun my/airpods-debug ()
+  "Log every raw packet the AirPods send (on / off), to work out what a new
+model says.  Restarts the connection to them."
+  (interactive)
+  (setq my/airpods-debug (not my/airpods-debug))
+  (when my/airpods-debug
+    (make-directory (file-name-directory my/airpods-debug-log) t)
+    (write-region (format "--- %s\n" (current-time-string)) nil my/airpods-debug-log t 'silent))
+  (let ((known (and (my/airpods-connected-p) my/airpods--known)))
+    (when known
+      (my/airpods--stop)
+      (my/airpods--start (car known) (cdr known))))
+  (message "AirPods: raw packets %s" (if my/airpods-debug
+                                         (format "logged to %s" (abbreviate-file-name my/airpods-debug-log))
+                                       "not logged")))
 
 (defun my/airpods-check ()
   "Start talking to the AirPods if they're connected (and stop if not)."
