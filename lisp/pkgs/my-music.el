@@ -1081,14 +1081,61 @@ file is named and tagged with those instead of the uploader's."
   (interactive)
   (switch-to-buffer (my/music-page--buffer)))
 
+;;; title bars: the same look as the panels' (Explorer, Claude Code)
+;; ---------------------------------------------------------------------
+
+(declare-function my/panel--button "activity-bar")
+(declare-function my/panel--icon "activity-bar")
+(declare-function my/panel--right "activity-bar")
+
+(defun my/music--title-button (icon fallback help command)
+  "A title-bar button running COMMAND in the window it was clicked in."
+  (my/panel--button (my/panel--icon icon fallback) help
+                    (lambda (window)
+                      (with-selected-window window (call-interactively command)))))
+
+(defvar my/music--title-cache (make-hash-table :test #'equal)
+  "Title bars already drawn, by what they show and the window's width
+(they're asked for on every redisplay).")
+
+(defun my/music--title-bar (title hints buttons)
+  "TITLE in small caps, HINTS (the keys) and BUTTONS on the right, like a
+panel's title bar.  HINTS are cut to fit the window, never the buttons."
+  (if (not (fboundp 'my/panel--right))
+      (concat " " title "    " hints)
+    (let ((key (list title hints (mapcar #'car buttons) (window-total-width))))
+      (or (gethash key my/music--title-cache)
+          (let* ((right (mapconcat (lambda (b) (apply #'my/music--title-button b)) buttons ""))
+                 (room (- (window-total-width) (length title) 4
+                          (/ (string-pixel-width right) (max 1 (frame-char-width))) 2)))
+            (when (> (hash-table-count my/music--title-cache) 200) (clrhash my/music--title-cache))
+            (puthash key
+                     `(" " ,(propertize (upcase title) 'face 'my/panel-title)
+                       ,(if (and hints (> room 8))
+                            (concat "   " (propertize (truncate-string-to-width hints room nil nil "…")
+                                                      'face 'my/panel-hint))
+                          "")
+                       ,@(my/panel--right right))
+                     my/music--title-cache))))))
+
+(defun my/music-page--title ()
+  (my/music--title-bar
+   "Music"
+   "RET play  p pause  ] [ skip  / find  l library  A artist  u link  o online  + - volume  L lyrics  ? more"
+   `(("nf-cod-chevron_left" "‹" "Previous  ([)" my/music-previous)
+     ,(if (and (bound-and-true-p emms-player-playing-p) (not (bound-and-true-p emms-player-paused-p)))
+          '("nf-cod-debug_pause" "⏸" "Pause  (p)" my/music-toggle)
+        '("nf-cod-play" "▶" "Play  (p)" my/music-toggle))
+     ("nf-cod-chevron_right" "›" "Next  (])" my/music-next)
+     ("nf-cod-quote" "❝" "Lyrics  (L)" my/music-lyrics)
+     ("nf-cod-library" "≡" "Library  (l)" my/music-library)
+     ("nf-cod-question" "?" "Every key  (?)" my/music-help))))
+
 (define-derived-mode my/music-mode special-mode "Music"
   "What's playing, the queue and playlists."
   (setq-local truncate-lines t)
   (setq-local revert-buffer-function (lambda (&rest _) (my/music-page--render)))
-  (setq header-line-format
-        (concat (propertize " Music" 'face 'bold)
-                (propertize "    RET play   p pause   ] [ skip   / find   l library   A artist   u link   o online   + - volume   L lyrics   ? more"
-                            'face 'shadow)))
+  (setq header-line-format '(:eval (my/music-page--title)))
   (hl-line-mode 1)
   ;; drop an image here to make it the cover of the track at point
   (setq-local dnd-protocol-alist
@@ -2210,29 +2257,27 @@ note: tracks are lists themselves, so playlist rows are tagged with :row."
   (nth 1 id))
 
 (defun my/music-lib--header ()
-  (concat
-   (propertize (if my/music-lib--playlist
-                   (format " Playlist · %s" (file-name-base my/music-lib--playlist))
-                 " Library")
-               'face 'bold)
-   (propertize (format "  %d tracks" (length tabulated-list-entries)) 'face 'shadow)
-   (if my/music-lib--artist
-       (concat "   " (propertize (concat "artist: " my/music-lib--artist) 'face 'success))
-     "")
-   (if my/music-lib--filter
-       (concat "   " (propertize (concat "/" my/music-lib--filter) 'face 'success))
-     "")
-   (let ((marked (hash-table-count my/music-lib--marks)))
-     (if (> marked 0) (propertize (format "   %d marked" marked) 'face 'warning) ""))
-   (propertize (if my/music-lib--playlist
-                   "    RET play  a queue  m mark  s add to playlist  d remove  J K move  / filter  q back"
-                 "    RET play  a queue  m mark  s add to playlist  / filter  A artist  p play all  q back")
-               'face 'shadow)))
+  (let* ((marked (hash-table-count my/music-lib--marks))
+         ;; what's shown: count, artist, filter and marks lead the hints
+         (state (concat (format "%d tracks" (length tabulated-list-entries))
+                        (if my/music-lib--artist (concat " · artist: " my/music-lib--artist) "")
+                        (if my/music-lib--filter (concat " · /" my/music-lib--filter) "")
+                        (if (> marked 0) (format " · %d marked" marked) ""))))
+    (my/music--title-bar
+     (if my/music-lib--playlist
+         (format "Playlist · %s" (file-name-base my/music-lib--playlist))
+       "Library")
+     (concat state "    "
+             (if my/music-lib--playlist
+                 "RET play  a queue  m mark  s add to playlist  d remove  J K move  / filter  q back"
+               "RET play  a queue  m mark  s add to playlist  / filter  A artist  p play all  q back"))
+     '(("nf-cod-search" "/" "Filter  (/)" my/music-lib-filter)
+       ("nf-cod-arrow_left" "←" "Back to the music page  (q)" my/music-back-to-page)))))
 
 (defun my/music-lib--refresh ()
   (setq tabulated-list-entries (my/music-lib--entries))
   (tabulated-list-print t)
-  (setq header-line-format (my/music-lib--header)))
+  (setq header-line-format '(:eval (my/music-lib--header))))
 
 (define-derived-mode my/music-library-mode tabulated-list-mode "Library"
   "Browse, search and mark local tracks; build playlists from them."

@@ -48,6 +48,48 @@
     (should-not (my/music--output-arg))
     (should (equal (my/music--output-label) "System default"))))
 
+;;; title bars: the panels' look, the keys kept
+;; ---------------------------------------------------------------------
+
+(require 'activity-bar)
+
+;; emms may not be loaded: keep these lets dynamic
+(defvar emms-player-playing-p)
+(defvar emms-player-paused-p)
+
+(defun my-test-title-text (bar)
+  (apply #'concat (seq-filter #'stringp bar)))
+
+(defun my-test-title-helps (bar)
+  "Every button's tooltip in title BAR."
+  (let ((text (my-test-title-text bar)) helps)
+    (dotimes (i (length text))
+      (let ((h (get-text-property i 'help-echo text)))
+        (when (and h (not (member h helps))) (push h helps))))
+    (nreverse helps)))
+
+(ert-deftest music/the-title-bars-look-like-the-panels-and-keep-the-keys ()
+  (clrhash my/music--title-cache)
+  (let ((emms-player-playing-p nil) (emms-player-paused-p nil))
+    (let ((bar (my/music-page--title)))
+      (should (string-match-p "\\`MUSIC" (string-trim (my-test-title-text bar))))
+      (should (eq (get-text-property 0 'face (nth 1 bar)) 'my/panel-title))
+      (should (string-match-p "RET play  p pause" (my-test-title-text bar)))
+      (should (equal (my-test-title-helps bar)
+                     '("Previous  ([)" "Play  (p)" "Next  (])" "Lyrics  (L)"
+                       "Library  (l)" "Every key  (?)")))))
+  ;; playing: the button pauses
+  (let ((emms-player-playing-p t) (emms-player-paused-p nil))
+    (should (member "Pause  (p)" (my-test-title-helps (my/music-page--title)))))
+  ;; the library keeps its count and its keys
+  (with-temp-buffer
+    (let ((tabulated-list-entries '(a b c))
+          (my/music-lib--playlist nil) (my/music-lib--artist nil) (my/music-lib--filter nil)
+          (my/music-lib--marks (make-hash-table)))
+      (let ((text (my-test-title-text (my/music-lib--header))))
+        (should (string-match-p "LIBRARY" text))
+        (should (string-match-p "3 tracks.*RET play  a queue" text))))))
+
 ;;; sessions: what was playing comes back
 ;; ---------------------------------------------------------------------
 ;; real mpv with no sound (--ao=null) on a generated tone in the sandbox
