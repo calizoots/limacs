@@ -183,7 +183,7 @@ Return the task object."
          (buffer (generate-new-buffer
                   (format "*task:%s:%d*" name id)))
          (error-buffer (generate-new-buffer
-                        (format " *task:%s:%d:stderr*" name id)))
+                        (format " *task:%s:%d:stderr*" name id) t))
          (task (my/task--create
                 :id id
                 :name name
@@ -482,8 +482,34 @@ listening, or nil if never checked."
   "Read-only log of a task's stdout and stderr."
   (setq-local truncate-lines nil)
   (setq-local buffer-read-only t)
+  ;; a log is never undone; keeping its history only costs
+  (buffer-disable-undo)
+  ;; plain left-to-right text: long lines display faster
+  (setq-local bidi-paragraph-direction 'left-to-right
+              bidi-inhibit-bpa t)
   ;; file:line references in compiler output become clickable
   (compilation-minor-mode 1))
+
+(defvar my/task-log-link-chars 300000
+  "Only this much of a log before what's shown is searched for file:line
+links.  Opening a big log at its end otherwise reads every line of it
+first (2 seconds for 200,000 lines); what's older is left as text.")
+
+(defvar compilation--parsed)
+
+(defun my/task--parse-only-the-tail (limit)
+  "Before compile reads a task log up to LIMIT: skip all but the last
+`my/task-log-link-chars' of what it hasn't read yet."
+  (when (derived-mode-p 'my/task-log-mode)
+    ;; compile makes this a marker on its first read: make it ourselves
+    (unless (markerp compilation--parsed)
+      (setq compilation--parsed (copy-marker (point-min))))
+    (when (> (- limit compilation--parsed) my/task-log-link-chars)
+      (save-excursion
+        (goto-char (- limit my/task-log-link-chars))
+        (move-marker compilation--parsed (line-beginning-position))))))
+
+(advice-add 'compilation--ensure-parse :before #'my/task--parse-only-the-tail)
 
 (provide 'my-task)
 
