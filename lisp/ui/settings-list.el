@@ -858,6 +858,11 @@
 ;;; airpods
 ;; ---------------------------------------------------------------------
 
+(my/defsetting 'airpods-page-width
+  :section "AirPods" :title "Page width" :type 'number :min 40 :max 140 :step 4
+  :doc "Columns the AirPods page opens with."
+  :var 'my/airpods-page-width)
+
 (my/defsetting 'airpods-tray
   :section "AirPods" :title "Icon in the mode line" :type 'choice
   :doc "Their mode and battery beside the music; click for the AirPods page."

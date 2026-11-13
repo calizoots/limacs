@@ -664,6 +664,9 @@ connected), `connected' only while they are, nil never.")
 
 (defvar my/airpods-page-buffer "*AirPods*")
 
+(defvar my/airpods-page-width 76
+  "Columns the AirPods page opens with.")
+
 (defvar my/airpods-page-sections '(my/airpods-page--status my/airpods-page--battery
                                    my/airpods-page--modes my/airpods-page--mic
                                    my/airpods-page--isolation my/airpods-page--mic-side)
@@ -839,7 +842,7 @@ set in EasyEffects."
       (unless (derived-mode-p 'my/airpods-page-mode) (my/airpods-page-mode)))
     (my/airpods-page--render)
     (select-window (display-buffer-in-side-window
-                    buffer '((side . right) (slot . 1) (window-width . 52)
+                    buffer `((side . right) (slot . 1) (window-width . ,my/airpods-page-width)
                              (window-parameters . ((no-delete-other-windows . t))))))))
 
 (defun my/airpods-page-shown-p ()
