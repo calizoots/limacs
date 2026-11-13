@@ -6,8 +6,9 @@
 ;;
 ;;   lisp/core lisp/editor lisp/pkgs lisp/runtime lisp/ui
 ;;                     the config's modules, one level each
-;;   lisp/extpkgs/NAME  each vendored package, its own folder only (not
-;;                     its icons/, images/, .git/ or .github/)
+;;   lisp/extpkgs/NAME  each vendored package (the only place they
+;;                     live), its own folder only (not its icons/,
+;;                     images/, .git/ or .github/)
 ;;
 ;; A new module group is a new entry in `my/load-path-groups'; a new
 ;; vendored package just needs its folder in extpkgs/.

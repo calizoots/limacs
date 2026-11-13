@@ -23,4 +23,11 @@
     (dolist (module modules)
       (should (locate-library module)))))
 
+(ert-deftest bootstrap/vendored-packages-live-in-extpkgs-only ()
+  ;; one home for them: lisp/extpkgs (includes/ is gone)
+  (should-not (file-exists-p (expand-file-name "includes" my-test-root)))
+  (dolist (lib '("web-mode" "smali-mode" "ligature" "lv" "posframe"))
+    (should (string-prefix-p (expand-file-name "lisp/extpkgs/" my-test-root)
+                             (locate-library lib)))))
+
 ;;; test-bootstrap.el ends here

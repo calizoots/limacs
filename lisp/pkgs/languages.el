@@ -118,9 +118,10 @@
 
 ;; smali-mode
 
-(with-eval-after-load 'smali-mode
-  (autoload 'smali-mode "smali-mode" "Major mode for editing and viewing smali" t)
-  (add-to-list 'auto-mode-alist '(".smali$" . smali-mode)))
+;; not inside with-eval-after-load 'smali-mode: that only ran once it was
+;; loaded, and nothing loaded it, so .smali files never got it
+(autoload 'smali-mode "smali-mode" "Major mode for editing and viewing smali" t)
+(add-to-list 'auto-mode-alist '("\\.smali\\'" . smali-mode))
 
 ;; tab offsets
 
