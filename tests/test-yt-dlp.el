@@ -29,6 +29,20 @@
       (should (my/yt-dlp--checksum-ok-p file good))
       (should-not (my/yt-dlp--checksum-ok-p file bad)))))
 
+(ert-deftest yt-dlp/a-failed-download-says-why ()
+  ;; nothing listens on port 9 here: curl fails, and says how
+  (my-test-with-dir dir
+    (let ((my/yt-dlp-file (expand-file-name "bin/yt-dlp" dir))
+          (my/yt-dlp-url "http://127.0.0.1:9/")
+          (said nil))
+      (cl-letf (((symbol-function 'message)
+                 (lambda (fmt &rest args) (setq said (apply #'format fmt args)))))
+        (my/yt-dlp--fetch t)
+        (my-test-task-wait 10 (lambda () (not my/yt-dlp--busy))))
+      (should (string-match-p "couldn't download it: curl: (7) .*(curl exit 7)" said))
+      (should-not (string-match-p "offline" said))
+      (should-not (file-exists-p my/yt-dlp-file)))))
+
 (ert-deftest yt-dlp/checks-about-once-a-week ()
   (my-test-with-dir dir
     (let ((my/yt-dlp-file (expand-file-name "bin/yt-dlp" dir))

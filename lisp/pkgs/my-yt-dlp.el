@@ -62,12 +62,13 @@
   "Download the latest release into `my/yt-dlp-file', checked against its SHA-256."
   (let* ((dir (file-name-directory my/yt-dlp-file))
          (tmp (concat my/yt-dlp-file ".new"))
-         (sums (concat my/yt-dlp-file ".sha256sums")))
+         (sums (concat my/yt-dlp-file ".sha256sums"))
+         (log (generate-new-buffer " *yt-dlp-fetch*")))
     (make-directory dir t)
     (setq my/yt-dlp--busy t)
     (unless quiet (message "yt-dlp: fetching the latest release…"))
     (make-process
-     :name "yt-dlp-fetch" :noquery t :connection-type 'pipe :buffer nil
+     :name "yt-dlp-fetch" :noquery t :connection-type 'pipe :buffer log
      :command (list "curl" "-sSfL" "-m" "120"
                     "-o" tmp (concat my/yt-dlp-url "yt-dlp")
                     "-o" sums (concat my/yt-dlp-url "SHA2-256SUMS"))
@@ -78,7 +79,11 @@
           (lambda ()
             (cond
              ((not (zerop (process-exit-status proc)))
-              (message "yt-dlp: couldn't download it (offline?)"))
+              ;; curl's own words, not a guess
+              (message "yt-dlp: couldn't download it: %s (curl exit %d)"
+                       (with-current-buffer log
+                         (or (car (last (split-string (buffer-string) "\n" t))) "no reason given"))
+                       (process-exit-status proc)))
              ((not (my/yt-dlp--checksum-ok-p tmp sums))
               (ignore-errors (delete-file tmp))
               (message "yt-dlp: the download didn't match its checksum; not used"))
@@ -88,7 +93,8 @@
               (message "yt-dlp: %s, kept in %s" (or (my/yt-dlp-version) "installed")
                        (abbreviate-file-name my/yt-dlp-file))))
             (ignore-errors (delete-file sums))
-            (ignore-errors (delete-file tmp)))))))))
+            (ignore-errors (delete-file tmp))
+            (kill-buffer log))))))))
 
 (defun my/yt-dlp--self-update (&optional quiet)
   "Have Emacs's yt-dlp update itself (-U checks the release's signatures)."
