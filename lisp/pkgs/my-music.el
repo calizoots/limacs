@@ -897,7 +897,12 @@ file is named and tagged with those instead of the uploader's."
                             (emms-repeat-playlist "repeat all")
                             (t "repeat off"))
                       'face (if emms-repeat-playlist 'default 'shadow))
-          "\n"))
+          "\n"
+          ;; AirPods, while connected: their mode and batteries
+          (if-let ((airpods (and (fboundp 'my/airpods-summary) (my/airpods-summary))))
+              (concat "  " (propertize "🎧 " 'face 'shadow) airpods
+                      (propertize "   N next mode · SPC m h pick" 'face 'shadow) "\n")
+            "")))
 
 (defun my/music-page--render ()
   "Redraw the music page, keeping point on the same item."
@@ -1088,9 +1093,15 @@ file is named and tagged with those instead of the uploader's."
 (declare-function my/panel--icon "activity-bar")
 (declare-function my/panel--right "activity-bar")
 
+(declare-function nerd-icons-mdicon "nerd-icons")
+
 (defun my/music--title-button (icon fallback help command)
-  "A title-bar button running COMMAND in the window it was clicked in."
-  (my/panel--button (my/panel--icon icon fallback) help
+  "A title-bar button running COMMAND in the window it was clicked in.
+ICON is a codicon name, or a Material one (nf-md-…)."
+  (my/panel--button (if (string-prefix-p "nf-md-" icon)
+                        (or (ignore-errors (nerd-icons-mdicon icon)) fallback)
+                      (my/panel--icon icon fallback))
+                    help
                     (lambda (window)
                       (with-selected-window window (call-interactively command)))))
 
@@ -1103,7 +1114,7 @@ file is named and tagged with those instead of the uploader's."
 panel's title bar.  HINTS are cut to fit the window, never the buttons."
   (if (not (fboundp 'my/panel--right))
       (concat " " title "    " hints)
-    (let ((key (list title hints (mapcar #'car buttons) (window-total-width))))
+    (let ((key (list title hints buttons (window-total-width))))
       (or (gethash key my/music--title-cache)
           (let* ((right (mapconcat (lambda (b) (apply #'my/music--title-button b)) buttons ""))
                  (room (- (window-total-width) (length title) 4
@@ -1127,6 +1138,8 @@ panel's title bar.  HINTS are cut to fit the window, never the buttons."
           '("nf-cod-debug_pause" "⏸" "Pause  (p)" my/music-toggle)
         '("nf-cod-play" "▶" "Play  (p)" my/music-toggle))
      ("nf-cod-chevron_right" "›" "Next  (])" my/music-next)
+     ,@(when (and (fboundp 'my/airpods-connected-p) (my/airpods-connected-p))
+         '(("nf-md-headphones" "🎧" "AirPods noise control  (SPC m h, N next)" my/airpods-noise)))
      ("nf-cod-quote" "❝" "Lyrics  (L)" my/music-lyrics)
      ("nf-cod-library" "≡" "Library  (l)" my/music-library)
      ("nf-cod-question" "?" "Every key  (?)" my/music-help))))
