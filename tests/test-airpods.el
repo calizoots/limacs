@@ -8,7 +8,8 @@
   "Run CODE with the helper loaded as module `aap'; its printed output."
   (with-temp-buffer
     (call-process "python3" nil t nil "-I" "-c"
-                  (concat "import importlib.util as u\n"
+                  (concat "import sys; sys.dont_write_bytecode = True\n"   ; no __pycache__ in lisp/
+                          "import importlib.util as u\n"
                           "s = u.spec_from_file_location('aap', " (format "%S" my/airpods-helper) ")\n"
                           "aap = u.module_from_spec(s); s.loader.exec_module(aap)\n"
                           code))
