@@ -215,6 +215,28 @@ for line in sys.stdin:
       (let ((my/airpods-mic-through-ee t))
         (should (my/audio--via-ee-p "bluez_input.1C:77:54:67:15:46"))))))
 
+(require 'activity-bar)
+
+(ert-deftest airpods/on-the-activity-bar-above-music ()
+  (let* ((items my/activity-items)
+         (bottom (cdr (memq 'bottom items))))
+    ;; first of the bottom group, right above Music
+    (should (eq (car (nth 0 bottom)) 'airpods))
+    (should (eq (car (nth 1 bottom)) 'music))
+    (should (eq (nth 4 (assq 'airpods items)) 'my/airpods-page-toggle)))
+  ;; it opens and closes the page
+  (cl-letf (((symbol-function 'my/audio-mics) #'ignore)
+            ((symbol-function 'display-buffer-in-side-window) (lambda (b _) (display-buffer b))))
+    (let ((my/airpods--process nil) (my/airpods--state nil))
+      (save-window-excursion
+        (my-test-plain-windows)
+        (split-window)                  ; somewhere for it to go
+        (my/airpods-page-toggle)
+        (should (my/airpods-page-shown-p))
+        (my/airpods-page-toggle)
+        (should-not (my/airpods-page-shown-p))))
+    (kill-buffer my/airpods-page-buffer)))
+
 (ert-deftest airpods/found-among-connected-devices ()
   (cl-letf (((symbol-function 'call-process)
              (lambda (&rest _)

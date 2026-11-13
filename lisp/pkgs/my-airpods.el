@@ -15,6 +15,8 @@
 ;; Keys
 ;; ---------------------------------------------------------------------
 ;;   SPC m h   the AirPods menu: noise control, microphone, sound
+;;   SPC m H   the AirPods page (also the headphones on the activity bar,
+;;             and clicking the AirPods in the mode line)
 ;;   SPC m i   choose the microphone (the AirPods' one switches them to
 ;;             headset, call quality; any other back to music quality)
 ;;   N         on the music page: next mode (like squeezing the stem)
@@ -770,6 +772,17 @@ section each.  Add yours, drop or reorder them.")
                     buffer '((side . right) (slot . 1) (window-width . 52)
                              (window-parameters . ((no-delete-other-windows . t))))))))
 
+(defun my/airpods-page-shown-p ()
+  (when-let ((buffer (get-buffer my/airpods-page-buffer)))
+    (get-buffer-window buffer)))
+
+(defun my/airpods-page-toggle ()
+  "Show the AirPods page, or close it (the activity bar's AirPods, SPC m H)."
+  (interactive)
+  (if-let ((window (my/airpods-page-shown-p)))
+      (delete-window window)
+    (my/airpods-page)))
+
 (defun my/airpods-page--mode-key (mode)
   (lambda () (interactive) (my/airpods-set-mode mode) (my/airpods-page--render)))
 
@@ -807,12 +820,14 @@ section each.  Add yours, drop or reorder them.")
 (with-eval-after-load 'evil
   (evil-define-key 'normal 'global (kbd "<leader>mh") #'my/airpods-menu)
   (evil-define-key 'normal 'global (kbd "<leader>mi") #'my/audio-pick-mic)
+  (evil-define-key 'normal 'global (kbd "<leader>mH") #'my/airpods-page-toggle)
   (with-eval-after-load 'my-music
     (evil-define-key 'normal my/music-mode-map "N" #'my/airpods-next-mode)))
 
 (with-eval-after-load 'which-key
   (which-key-add-key-based-replacements "SPC m h" "AirPods")
-  (which-key-add-key-based-replacements "SPC m i" "microphone"))
+  (which-key-add-key-based-replacements "SPC m i" "microphone")
+  (which-key-add-key-based-replacements "SPC m H" "AirPods page"))
 
 (provide 'my-airpods)
 
