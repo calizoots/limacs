@@ -152,4 +152,43 @@
       (should (>= emms-playing-time 30))
       (should (equal (emms-track-name (emms-playlist-current-selected-track)) (nth 2 tones))))))
 
+(ert-deftest music/lyrics-keep-time-after-a-song-starts-elsewhere ()
+  ;; in another tab, the next song starts; back at the lyrics, they follow it
+  (skip-unless (and (executable-find "mpv") (executable-find "ffmpeg")))
+  (my-test-with-tones tones
+    (let ((lit (lambda ()
+                 (with-current-buffer my/music-lyrics-buffer
+                   (let ((ov my/music-lyrics--overlay))
+                     (and ov (overlay-buffer ov) (< (overlay-start ov) (overlay-end ov))
+                          (buffer-substring-no-properties (overlay-start ov) (1- (overlay-end ov)))))))))
+      (dolist (file tones)
+        (puthash file (list :source "test"
+                            :synced (list (cons 0 (concat (file-name-base file) " start"))
+                                          (cons 2 (concat (file-name-base file) " later"))))
+                 my/music--lyrics))
+      (with-current-emms-playlist
+        (emms-playlist-clear)
+        (dolist (file tones) (emms-playlist-insert-track (emms-track 'file file)))
+        (emms-playlist-select-first))
+      (unwind-protect
+          (progn
+            (tab-bar-mode 1)
+            (my-test-plain-windows)
+            (switch-to-buffer (my/music-page--buffer))
+            (my/music-lyrics--dock)
+            (emms-start)
+            (should (my-test-task-wait 5 (lambda () (equal (funcall lit) "one later"))))
+            ;; away: the panel's tab isn't shown, its timer stops
+            (tab-bar-new-tab)
+            (switch-to-buffer "*scratch*")
+            (my-test-task-wait 1 (lambda () (null my/music-lyrics--timer)))
+            (my/music--play-at (car (nth 1 (my/music--queue-items))))
+            ;; back: the new song's lines light up in time
+            (tab-bar-select-tab 1)
+            (should my/music-lyrics--timer)
+            (should (my-test-task-wait 5 (lambda () (equal (funcall lit) "two later")))))
+        (my/music-lyrics--hide)
+        (my-test-plain-windows)
+        (clrhash my/music--lyrics)))))
+
 ;;; test-music.el ends here

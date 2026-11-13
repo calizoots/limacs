@@ -1401,6 +1401,7 @@ into the file, see `my/music-lyrics-store')."
           (dolist (w (get-buffer-window-list buf nil t))
             (set-window-point w (point-min))
             (set-window-start w (point-min))))
+        (my/music-lyrics--wake)
         (my/music-lyrics--follow)))))
 
 (defun my/music-lyrics--highlight (seconds)
@@ -1467,11 +1468,24 @@ into the file, see `my/music-lyrics-store')."
   (unless my/music-lyrics--timer
     (setq my/music-lyrics--timer (run-at-time 0.4 0.4 #'my/music-lyrics--follow))))
 
+;; the timer stops while the lyrics aren't on screen (another tab, the
+;; library over them); a song that started meanwhile came back drawn but
+;; never lit until you closed and reopened them.  On screen again (or
+;; drawn for a new song), they follow again.
+(defun my/music-lyrics--wake (&rest _)
+  "Follow the song again if the lyrics are on screen."
+  (when (my/music-lyrics--shown-p)
+    (my/music-lyrics--start-timer)))
+
+(add-hook 'tab-bar-tab-post-select-functions #'my/music-lyrics--wake)
+
 (define-derived-mode my/music-lyrics-mode special-mode "Lyrics"
   "Lyrics for the playing track."
   (setq-local left-margin-width 2
               right-margin-width 1)
-  (visual-line-mode 1))
+  (visual-line-mode 1)
+  ;; shown in a window again (a frame, a layout put back)
+  (add-hook 'window-buffer-change-functions #'my/music-lyrics--wake nil t))
 
 (defvar my/music-lyrics-popped nil
   "Non-nil when lyrics live in their own frame rather than the side panel.")
