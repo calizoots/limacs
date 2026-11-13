@@ -24,6 +24,7 @@
 (require 'themes)
 (require 'theme-collection)
 (require 'tabs)
+(require 'click-flash)
 (require 'modeline)
 (require 'activity-bar)
 (require 'splash)

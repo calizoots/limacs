@@ -315,6 +315,8 @@ aren't shown."
   (interactive "e")
   ;; neotree opens the line point is on, so be on the clicked line
   (mouse-set-point event)
+  ;; show the press: the row lights up for a moment
+  (when (fboundp 'my/click-flash) (my/click-flash))
   (let* ((window (posn-window (event-start event)))
          (from (my/tree--path-at (posn-point (event-start event))))
          (root (file-name-as-directory (my/tree--root)))

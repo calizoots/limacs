@@ -90,6 +90,28 @@
       (kill-buffer claude)
       (kill-buffer shell))))
 
+(require 'click-flash)
+
+(ert-deftest ui/a-clicked-row-lights-up ()
+  (with-temp-buffer
+    (insert "first song\nsecond song\nthird song\n")
+    (let ((pulse-flag t))
+      (my/click-flash 13)                       ; on "second song"
+      (let ((ov (seq-find (lambda (o) (overlay-get o 'face)) (overlays-in (point-min) (point-max)))))
+        (should ov)
+        (should (equal (buffer-substring (overlay-start ov) (overlay-end ov)) "second song\n"))
+        (should (memq (overlay-get ov 'face) '(my/click-flash pulse-highlight-face)))))))
+
+(ert-deftest ui/music-and-tree-clicks-flash ()
+  ;; the music page's click shows the press (the tree's does the same)
+  (let ((flashed nil))
+    (cl-letf (((symbol-function 'my/click-flash) (lambda (&rest _) (setq flashed t)))
+              ((symbol-function 'my/music--click-goto) #'ignore)
+              ((symbol-function 'my/music--click-seek) #'ignore))
+      (require 'my-music)
+      (my/music-left-click nil)
+      (should flashed))))
+
 (ert-deftest ui/closing-one-of-two-code-windows-still-closes ()
   (save-window-excursion
     (delete-other-windows)

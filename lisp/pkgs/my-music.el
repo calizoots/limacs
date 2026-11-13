@@ -3234,6 +3234,8 @@ Each item is \"--\" (a separator), (LABEL :sub ITEMS) for a submenu,
   "Select the clicked row; on the progress bar, seek there."
   (interactive "e")
   (my/music--click-goto event)
+  ;; show the press: the row lights up for a moment
+  (when (fboundp 'my/click-flash) (my/click-flash))
   (my/music--click-seek))
 
 (defun my/music-lib-click-menu (event)
