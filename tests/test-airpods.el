@@ -127,6 +127,47 @@ for line in sys.stdin:
       (should (member '("set-card-profile" "bluez_card.1C_77_54_67_15_46" "a2dp-sink") calls))
       (should (equal default "easyeffects_source")))))
 
+(require 'modeline)
+
+(ert-deftest airpods/the-tray-and-the-page ()
+  (let ((my/airpods--process (start-process "fake-airpods" nil "sleep" "10"))
+        (my/airpods--known '("1C:77:54:67:15:46" . "Blut's AirPods"))
+        (my/airpods--state (list :name "Blut's AirPods" :mode 'anc
+                                 :battery '((left 18 "discharging") (right 55 "discharging") (case 0 "disconnected"))
+                                 :ear '("in" "in")))
+        (my/airpods-low-battery '(20 10))
+        (my/airpods-tray t))
+    (unwind-protect
+        (progn
+          ;; connected: the lower bud, as a warning
+          (let ((icon (my/airpods-tray-icon)))
+            ;; %% in the string: the mode line shows it as one %
+            (should (string-match-p " 18%%" icon))
+            (should (eq (get-text-property (string-match "18" icon) 'face icon) 'warning))
+            (should (string-match-p "Blut's AirPods · noise cancellation" (get-text-property 0 'help-echo icon))))
+          ;; warnings off: nothing counts as low, nothing breaks
+          (let ((my/airpods-low-battery nil))
+            (should (my/airpods-tray-icon)))
+          ;; the page: battery, modes (current marked), mic
+          (cl-letf (((symbol-function 'my/audio-mics) (lambda () '(("k66" . "K66 Analog Stereo"))))
+                    ((symbol-function 'my/audio-mic) (lambda () "k66"))
+                    ((symbol-function 'display-buffer-in-side-window) (lambda (b _) (display-buffer b))))
+            (save-window-excursion
+              (my/airpods-page)
+              (with-current-buffer my/airpods-page-buffer
+                (should (string-match-p "Left .* 18%" (buffer-string)))
+                (should (string-match-p "● n  Noise cancellation" (buffer-string)))
+                (should (string-match-p "● K66 Analog Stereo" (buffer-string)))
+                (should-not (string-match-p "Case" (buffer-string))))   ; not with them
+              (kill-buffer my/airpods-page-buffer))))
+      (delete-process my/airpods--process))
+    ;; away: a dim icon, still a way to the page
+    (let ((my/airpods--process nil) (my/airpods--state nil))
+      (should (string-match-p "not connected"
+                              (get-text-property 0 'help-echo (my/airpods-tray-icon))))
+      (let ((my/airpods-tray 'connected))
+        (should-not (my/airpods-tray-icon))))))
+
 (ert-deftest airpods/found-among-connected-devices ()
   (cl-letf (((symbol-function 'call-process)
              (lambda (&rest _)

@@ -388,6 +388,23 @@ Less important segments disappear first as a window gets narrower."
                              #'emms-pause #'my/ml--music-items)
               "   "))))
 
+;; the tray: small icons for things around you (AirPods first), each
+;; clicking through to its own page.  Modules add a function to
+;; `my/ml-tray-functions' returning their icon (or nil); Settings ›
+;; Appearance turns the whole tray off.
+
+(defvar my/ml-tray-functions nil
+  "Functions each returning a tray icon string (or nil), left to right.")
+
+(defvar my/ml-tray t
+  "Non-nil: show the tray on the active window's mode line.")
+
+(defun my/ml-tray ()
+  (when (and my/ml-tray (my/ml--active-p) (my/ml--fits 90))
+    (let ((icons (delq nil (mapcar (lambda (fn) (ignore-errors (funcall fn))) my/ml-tray-functions))))
+      (when icons
+        (concat (string-join icons " ") "   ")))))
+
 (defun my/ml-diagnostics ()
   (when (and (bound-and-true-p flycheck-mode) (my/ml--active-p))
     (pcase flycheck-last-status-change
@@ -473,6 +490,7 @@ Less important segments disappear first as a window gets narrower."
                 (:eval (my/ml-vc))
                 "    "
                 mode-line-format-right-align
+                (:eval (my/ml-tray))
                 (:eval (my/ml-music))
                 (:eval (my/ml-tasks))
                 (:eval (my/ml-diagnostics))

@@ -845,6 +845,38 @@
   :doc "Lyrics found online are written into the song file, so they're there offline."
   :var 'my/music-lyrics-store)
 
+;;; airpods
+;; ---------------------------------------------------------------------
+
+(my/defsetting 'airpods-tray
+  :section "AirPods" :title "Icon in the mode line" :type 'choice
+  :doc "Their mode and battery beside the music; click for the AirPods page."
+  :choices '(("Always (dim when away)" . t) ("Only when connected" . connected) ("Never" . nil))
+  :default t
+  :var 'my/airpods-tray)
+
+(my/defsetting 'airpods-low-battery
+  :section "AirPods" :title "Warn when a bud is low" :type 'choice
+  :doc "Once at each level, while you're wearing them (desktop notification too)."
+  :choices '(("At 20% and 10%" . (20 10)) ("At 15% and 5%" . (15 5)) ("At 10%" . (10)) ("Never" . nil))
+  :default '(20 10)
+  :var 'my/airpods-low-battery)
+
+(my/defsetting 'airpods-cycle
+  :section "AirPods" :title "N steps through" :type 'choice
+  :doc "The modes N (music page, AirPods page) goes through, like squeezing the stem."
+  :choices '(("Noise cancellation · transparency · adaptive" . (anc transparency adaptive))
+             ("Noise cancellation · transparency" . (anc transparency))
+             ("Noise cancellation · transparency · off" . (anc transparency off)))
+  :default '(anc transparency adaptive)
+  :var 'my/airpods-cycle)
+
+(my/defsetting 'mode-line-tray
+  :section "Appearance" :title "Tray icons in the mode line" :type 'toggle
+  :doc "Small icons (AirPods…) on the right of the mode line, each opening its page."
+  :default t
+  :var 'my/ml-tray)
+
 ;;; mail
 ;; ---------------------------------------------------------------------
 

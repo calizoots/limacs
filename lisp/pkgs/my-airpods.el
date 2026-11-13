@@ -47,13 +47,20 @@
 
 (defvar my/airpods--process nil "The helper, while the AirPods are connected.")
 (defvar my/airpods--state nil
-  "What the AirPods last said: plist with :name :address :mode :battery :ear.")
+  "What the AirPods last said: plist with :name :address :mode :battery :ear,
+and :mic (their mic is the one in use).")
+
+(defvar my/airpods--known nil
+  "The paired AirPods as (ADDRESS . NAME), connected or not (for the tray).")
+
+(declare-function evil-set-initial-state "evil-core")
 
 ;;; the helper
 ;; ---------------------------------------------------------------------
 
 (defun my/airpods--changed ()
   (when (fboundp 'my/music-page-refresh) (my/music-page-refresh))
+  (when (fboundp 'my/airpods-page--render) (my/airpods-page--render))
   (force-mode-line-update t))
 
 (defun my/airpods--event (event)
@@ -125,7 +132,9 @@
 (defun my/airpods--start (address name)
   "Talk to the AirPods NAME at ADDRESS."
   (my/airpods--stop)
-  (setq my/airpods--state (list :name name :address address))
+  (setq my/airpods--state (list :name name :address address
+                                :mic (string-prefix-p "bluez_input." (or (my/audio-mic) "")))
+        my/airpods--known (cons address name))
   (setq my/airpods--process
         (make-process :name "airpods" :noquery t :connection-type 'pipe
                       :command (list "python3" "-I" my/airpods-helper address)
@@ -150,10 +159,11 @@
 ;;; finding them
 ;; ---------------------------------------------------------------------
 
-(defun my/airpods--find ()
-  "The connected AirPods as (ADDRESS . NAME), or nil."
+(defun my/airpods--find (&optional which)
+  "The connected AirPods (WHICH \"Paired\": any paired) as (ADDRESS . NAME), or nil."
   (with-temp-buffer
-    (when (ignore-errors (zerop (call-process "bluetoothctl" nil t nil "devices" "Connected")))
+    (when (ignore-errors (zerop (call-process "bluetoothctl" nil (list t nil) nil
+                                              "devices" (or which "Connected"))))
       (goto-char (point-min))
       (catch 'found
         (while (re-search-forward "^Device \\([0-9A-F:]\\{17\\}\\) \\(.*\\)$" nil t)
@@ -164,6 +174,7 @@
   "Start talking to the AirPods if they're connected (and stop if not)."
   (interactive)
   (let ((found (my/airpods--find)))
+    (setq my/airpods--known (or found my/airpods--known (my/airpods--find "Paired")))
     (cond ((and found (not (my/airpods-connected-p))) (my/airpods--start (car found) (cdr found)))
           ((and (not found) my/airpods--process) (my/airpods--stop) (my/airpods--changed)))
     (when (called-interactively-p 'any)
@@ -312,6 +323,8 @@
         ;; music quality again
         (my/audio--pactl "set-card-profile" card "a2dp-sink")))
     (my/audio--pactl "set-default-source" name)
+    ;; the tray shows it without asking pactl on every redisplay
+    (setq my/airpods--state (plist-put my/airpods--state :mic airpods))
     (message "Microphone: %s" (or (cdr (assoc name (my/audio-mics))) name))
     (my/airpods--changed)))
 
@@ -386,6 +399,243 @@
                        (funcall level 'right "R")
                        (funcall level 'case "case")))
        " · "))))
+
+;;; the tray icon (mode line) and the AirPods page
+;; ---------------------------------------------------------------------
+
+(defvar my/ml-tray-functions)
+(declare-function my/music--title-bar "my-music")
+
+(defvar my/airpods-tray t
+  "Show AirPods in the mode line's tray: t always (dim when not
+connected), `connected' only while they are, nil never.")
+
+(defun my/airpods--lowest ()
+  "The lower of the two buds' levels, or nil."
+  (let ((levels (delq nil (mapcar (lambda (part) (car (alist-get part (plist-get my/airpods--state :battery))))
+                                  '(left right)))))
+    (and levels (apply #'min levels))))
+
+(defun my/airpods--low-p (level)
+  "Whether LEVEL counts as low (none does when warnings are off)."
+  (and my/airpods-low-battery (<= level (apply #'max my/airpods-low-battery))))
+
+(defun my/airpods--mic-on-p ()
+  (plist-get my/airpods--state :mic))
+
+(defun my/airpods-tray-icon ()
+  "The AirPods' icon for the tray: mode and battery, or dim when away."
+  (cond
+   ((my/airpods-connected-p)
+    (let* ((mode (plist-get my/airpods--state :mode))
+           (low (my/airpods--lowest))
+           (warn (and low (my/airpods--low-p low))))
+      (propertize
+       (concat (my/airpods--icon (alist-get mode my/airpods-mode-icons "nf-md-headphones") 'my/ml-dim)
+               (if (my/airpods--mic-on-p) (concat " " (my/airpods--icon "nf-md-microphone" 'warning)) "")
+               ;; %% twice: the mode line reads % itself
+               (if low (propertize (format " %d%%%%" low) 'face (if warn 'warning 'my/ml-dim)) ""))
+       'mouse-face 'my/ml-hover
+       'help-echo (concat (my/airpods-summary) "\nClick: AirPods page (SPC m h menu) · right-click: modes")
+       'local-map (my/ml--map #'my/airpods-page #'my/airpods--tray-items))))
+   ((and (eq my/airpods-tray t) my/airpods--known)
+    (propertize (my/airpods--icon "nf-md-headphones_off" 'shadow)
+                'mouse-face 'my/ml-hover
+                'help-echo (format "%s: not connected · click for the AirPods page" (cdr my/airpods--known))
+                'local-map (my/ml--map #'my/airpods-page #'my/airpods--tray-items)))))
+
+(declare-function my/ml--map "modeline")
+
+(defun my/airpods--tray-items ()
+  (if (my/airpods-connected-p)
+      (append (mapcar (pcase-lambda (`(,mode ,_ ,label ,_))
+                        (list (capitalize label) (lambda () (interactive) (my/airpods-set-mode mode))
+                              :button (cons :radio (eq mode (plist-get my/airpods--state :mode)))))
+                      my/airpods-modes)
+              (list "--" (list "Microphone…" #'my/audio-pick-mic)
+                    (list "AirPods page" #'my/airpods-page)))
+    (list (list "Connect" #'my/airpods-connect) (list "AirPods page" #'my/airpods-page))))
+
+(with-eval-after-load 'modeline
+  (add-to-list 'my/ml-tray-functions #'my/airpods-tray-icon))
+
+(defun my/airpods-connect ()
+  "Connect the paired AirPods (take them from the Mac)."
+  (interactive)
+  (let ((known (or my/airpods--known (setq my/airpods--known (my/airpods--find "Paired"))
+                   (user-error "No AirPods paired (KDE: Bluetooth › Pair Device…)"))))
+    (message "Connecting %s…" (cdr known))
+    (make-process :name "airpods-connect" :noquery t :connection-type 'pipe
+                  :command (list "bluetoothctl" "connect" (car known))
+                  :sentinel (lambda (proc _)
+                              (unless (process-live-p proc)
+                                (if (zerop (process-exit-status proc))
+                                    (run-at-time 2 nil #'my/airpods-check)
+                                  (message "Couldn't connect %s (in the case, lid shut? on the Mac?)"
+                                           (cdr known))))))))
+
+(defun my/airpods-disconnect ()
+  "Let the AirPods go (so the Mac or phone can have them)."
+  (interactive)
+  (when-let ((known my/airpods--known))
+    (my/airpods--stop)
+    (call-process "bluetoothctl" nil 0 nil "disconnect" (car known))
+    (my/airpods--changed)))
+
+;; the page
+
+(defvar my/airpods-page-buffer "*AirPods*")
+
+(defvar my/airpods-page-sections '(my/airpods-page--status my/airpods-page--battery
+                                   my/airpods-page--modes my/airpods-page--mic)
+  "What the AirPods page shows, top to bottom: functions inserting a
+section each.  Add yours, drop or reorder them.")
+
+(defun my/airpods-page--heading (title)
+  (insert "\n  " (propertize title 'face 'bold) "\n"))
+
+(defun my/airpods-page--row (text action &optional now)
+  "A clickable row TEXT running ACTION; NOW marks the current choice."
+  (insert (propertize (concat (if now (propertize "  ● " 'face 'success) "  ○ ") text "\n")
+                      'my/airpods-action action
+                      'mouse-face 'highlight
+                      'help-echo "RET or click")))
+
+(defun my/airpods-page--status ()
+  (insert "\n  " (my/airpods--icon (if (my/airpods-connected-p) "nf-md-headphones" "nf-md-headphones_off"))
+          "  " (propertize (or (plist-get my/airpods--state :name) (cdr my/airpods--known) "AirPods")
+                           'face '(:weight bold :height 1.2)))
+  (if (not (my/airpods-connected-p))
+      (insert (propertize "   not connected\n" 'face 'shadow)
+              (propertize "  c connects them (take them out of the case first)\n" 'face 'shadow))
+    (let ((ear (plist-get my/airpods--state :ear)))
+      (insert (propertize (concat "   connected"
+                                  (if ear (format " · %s" (mapconcat (lambda (e) (pcase e ("in" "in ear") ("out" "out") ("case" "in case") (_ e)))
+                                                                     ear " / "))
+                                    ""))
+                          'face 'shadow)
+              "\n"))))
+
+(defun my/airpods-page--battery ()
+  (when-let ((battery (and (my/airpods-connected-p) (plist-get my/airpods--state :battery))))
+    (my/airpods-page--heading "Battery")
+    (dolist (part '(left right case))
+      (pcase (alist-get part battery)
+        (`(,level ,status)
+         (unless (equal status "disconnected")
+           (let ((low (and (not (eq part 'case)) (my/airpods--low-p level))))
+             (insert (format "    %-6s " (capitalize (symbol-name part)))
+                     (propertize (make-string (round level 10) ?━) 'face (if low 'warning 'success))
+                     (propertize (make-string (- 10 (round level 10)) ?─) 'face 'shadow)
+                     (propertize (format " %3d%%%s" level (if (equal status "charging") " ⚡ charging" ""))
+                                 'face (if low 'warning 'default))
+                     "\n"))))))))
+
+(defun my/airpods-page--modes ()
+  (when (my/airpods-connected-p)
+    (my/airpods-page--heading "Noise control")
+    (let ((now (plist-get my/airpods--state :mode)))
+      (pcase-dolist (`(,mode ,key ,label ,what) my/airpods-modes)
+        (my/airpods-page--row (concat (format "%c  " key) (capitalize label)
+                                      (propertize (concat "   " what) 'face 'shadow))
+                              (lambda () (my/airpods-set-mode mode))
+                              (eq mode now))))))
+
+(defun my/airpods-page--mic ()
+  (when (my/airpods-connected-p)
+    (my/airpods-page--heading "Microphone")
+    (let ((now (my/audio-mic)))
+      (dolist (mic (my/audio-mics))
+        (my/airpods-page--row (cdr mic) (lambda () (my/audio-use-mic (car mic)))
+                              (equal (car mic) now))))))
+
+(defun my/airpods-page--render ()
+  (when-let ((buffer (get-buffer my/airpods-page-buffer)))
+    (with-current-buffer buffer
+      (let ((inhibit-read-only t) (line (line-number-at-pos)))
+        (erase-buffer)
+        (dolist (section my/airpods-page-sections)
+          (ignore-errors (funcall section)))
+        (goto-char (point-min))
+        (forward-line (1- line))))))
+
+(defun my/airpods-page-do ()
+  "Run the row at point."
+  (interactive)
+  (if-let ((action (get-text-property (point) 'my/airpods-action)))
+      (progn (funcall action) (my/airpods-page--render))
+    (user-error "Nothing to do on this line")))
+
+(defun my/airpods-page-click (event)
+  (interactive "e")
+  (mouse-set-point event)
+  (my/airpods-page-do))
+
+(defun my/airpods-page--title ()
+  (if (fboundp 'my/music--title-bar)
+      (my/music--title-bar "AirPods" "RET pick  o n t a mode  N next  m mic  c connect  d disconnect  g refresh  q close"
+                           '(("nf-cod-refresh" "↻" "Refresh  (g)" my/airpods-page-refresh)
+                             ("nf-cod-close" "✕" "Close  (q)" quit-window)))
+    " AirPods"))
+
+(define-derived-mode my/airpods-page-mode special-mode "AirPods"
+  "AirPods: battery, noise control, microphone."
+  (setq-local truncate-lines t)
+  (setq header-line-format '(:eval (my/airpods-page--title)))
+  (setq-local revert-buffer-function (lambda (&rest _) (my/airpods-page--render)))
+  (hl-line-mode 1))
+
+(defvar my/no-line-numbers-modes)
+(with-eval-after-load 'line-numbers
+  (add-to-list 'my/no-line-numbers-modes 'my/airpods-page-mode))
+
+(defun my/airpods-page-refresh ()
+  (interactive)
+  (my/airpods-check)
+  (my/airpods-page--render))
+
+(defun my/airpods-page ()
+  "The AirPods page, beside what you're doing."
+  (interactive)
+  (let ((buffer (get-buffer-create my/airpods-page-buffer)))
+    (with-current-buffer buffer
+      (unless (derived-mode-p 'my/airpods-page-mode) (my/airpods-page-mode)))
+    (my/airpods-page--render)
+    (select-window (display-buffer-in-side-window
+                    buffer '((side . right) (slot . 1) (window-width . 52)
+                             (window-parameters . ((no-delete-other-windows . t))))))))
+
+(defun my/airpods-page--mode-key (mode)
+  (lambda () (interactive) (my/airpods-set-mode mode) (my/airpods-page--render)))
+
+(let ((map my/airpods-page-mode-map))
+  (define-key map (kbd "RET") #'my/airpods-page-do)
+  (define-key map [mouse-1] #'my/airpods-page-click)
+  (define-key map "o" (my/airpods-page--mode-key 'off))
+  (define-key map "n" (my/airpods-page--mode-key 'anc))
+  (define-key map "t" (my/airpods-page--mode-key 'transparency))
+  (define-key map "a" (my/airpods-page--mode-key 'adaptive))
+  (define-key map "N" #'my/airpods-next-mode)
+  (define-key map "m" #'my/audio-pick-mic)
+  (define-key map "c" #'my/airpods-connect)
+  (define-key map "d" #'my/airpods-disconnect)
+  (define-key map "g" #'my/airpods-page-refresh)
+  (define-key map "q" #'quit-window))
+
+(with-eval-after-load 'evil
+  (evil-set-initial-state 'my/airpods-page-mode 'normal)
+  (evil-define-key 'normal my/airpods-page-mode-map
+    (kbd "RET") #'my/airpods-page-do
+    "o" (my/airpods-page--mode-key 'off)
+    "n" (my/airpods-page--mode-key 'anc)
+    "t" (my/airpods-page--mode-key 'transparency)
+    "a" (my/airpods-page--mode-key 'adaptive)
+    "N" #'my/airpods-next-mode
+    "m" #'my/audio-pick-mic
+    "c" #'my/airpods-connect
+    "d" #'my/airpods-disconnect
+    "g" #'my/airpods-page-refresh
+    "q" #'quit-window))
 
 (defvar my/music-mode-map)
 
