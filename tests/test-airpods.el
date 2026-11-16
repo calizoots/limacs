@@ -42,7 +42,8 @@ say({'connected': True})
 say({'mode': 'anc'})
 say({'battery': {'left': [80, 'discharging'], 'right': [78, 'discharging'], 'case': [40, 'charging']}})
 for line in sys.stdin:
-    open(%S, 'a').write(line)
+    with open(%S, 'a') as f:
+        f.write(line)
     say({'mode': line.split()[1]})
 " sent)))
            (my/airpods-helper fake)
@@ -57,9 +58,13 @@ for line in sys.stdin:
                              "AirPods 5 · noise cancellation · L 80% · R 78% · case 40%⚡"))
               ;; N: anc -> transparency, sent to the AirPods
               (my/airpods-next-mode)
-              (should (my-test-task-wait 5 (lambda () (file-exists-p sent))))
-              (should (equal (with-temp-buffer (insert-file-contents sent) (buffer-string))
-                             "mode transparency\n"))
+              ;; its contents, not just the file: under load it can be read
+              ;; between being made and being written
+              (should (my-test-task-wait 5 (lambda ()
+                                             (and (file-exists-p sent)
+                                                  (equal (with-temp-buffer (insert-file-contents sent)
+                                                                           (buffer-string))
+                                                         "mode transparency\n")))))
               (should (eq (plist-get my/airpods--state :mode) 'transparency)))
           (my/airpods--stop))
         (should-not (my/airpods-connected-p))))))
@@ -94,6 +99,40 @@ for line in sys.stdin:
       (setq my/airpods--state (plist-put my/airpods--state :battery '((left 40 "charging"))))
       (my/airpods--battery-warnings)
       (should-not (alist-get 'left my/airpods--warned)))))
+
+(ert-deftest airpods/their-mic-is-offered-in-music-mode-and-waited-for ()
+  ;; in music mode their mic doesn't exist yet: it's offered anyway, and
+  ;; picking it (no EasyEffects) waits for it before apps go to it
+  (let* ((my/airpods--state (list :name "Blut's AirPods" :address "1C:77:54:67:15:46"))
+         (my/audio-offer-airpods-mic t)
+         (my/audio--mic-before nil)
+         (default "alsa_input.usb-K66")
+         (headset nil)
+         (k66 "{\"index\":58,\"name\":\"alsa_input.usb-K66\",\"description\":\"K66 Analog Stereo\",\"properties\":{}}")
+         (airpods "{\"index\":3265,\"name\":\"bluez_input.1C:77:54:67:15:46\",\"description\":\"(null)\",\"properties\":{}}")
+         (inhibit-message t))
+    (cl-letf (((symbol-function 'my/airpods-connected-p) (lambda () t))
+              ((symbol-function 'my/audio-through-ee-p) #'ignore)
+              ((symbol-function 'my/music-page-refresh) #'ignore)
+              ((symbol-function 'my/audio--pactl)
+               (lambda (&rest args)
+                 (pcase args
+                   ('("-f" "json" "list" "sources")
+                    (format "[%s]" (if headset (concat k66 "," airpods) k66)))
+                   ('("-f" "json" "list" "source-outputs") "[]")
+                   ('("get-default-source") (concat default "\n"))
+                   (`("set-default-source" ,name) (setq default name) "")
+                   (`("set-card-profile" ,_ "headset-head-unit")
+                    ;; the mic shows up a moment later
+                    (run-at-time 0.5 nil (lambda () (setq headset t))) "")
+                   (_ "")))))
+      (should (equal (mapcar #'car (my/audio-mic-choices))
+                     '("alsa_input.usb-K66" "bluez_input.1C:77:54:67:15:46")))
+      (my/audio-use-mic "bluez_input.1C:77:54:67:15:46")
+      (should (equal default "alsa_input.usb-K66"))      ; not there yet
+      (should (my-test-task-wait 4 (lambda () (equal default "bluez_input.1C:77:54:67:15:46"))))
+      ;; once it's there, it isn't listed twice
+      (should (= (length (my/audio-mic-choices)) 2)))))
 
 (ert-deftest airpods/their-mic-switches-to-headset-and-back ()
   (let* ((my/airpods--state (list :name "Blut's AirPods" :address "1C:77:54:67:15:46"))
@@ -150,12 +189,20 @@ for line in sys.stdin:
           (should (equal my/audio--mic-before "alsa_input.usb-K66"))
           ;; Chrome was already on EasyEffects' output: nothing to move
           (should-not moved)
-          ;; back: music quality, EasyEffects on the K66 again
+          ;; back: music quality (off for a moment first, so the music
+          ;; link really restarts), EasyEffects on the K66 again
           (setq calls nil)
           (my/audio-mic-back)
-          (should (member '("set-card-profile" "bluez_card.1C_77_54_67_15_46" "a2dp-sink") calls))
+          (should (member '("set-card-profile" "bluez_card.1C_77_54_67_15_46" "off") calls))
+          (should-not (member '("set-card-profile" "bluez_card.1C_77_54_67_15_46" "a2dp-sink") calls))
+          (should (my-test-task-wait 3 (lambda () (member '("set-card-profile" "bluez_card.1C_77_54_67_15_46" "a2dp-sink")
+                                                          calls))))
           (should (equal ee-input "alsa_input.usb-K66"))
-          (should (equal default "easyeffects_source"))))
+          (should (equal default "easyeffects_source"))
+          ;; the K66 again, from the K66: what you hear isn't touched
+          (setq calls nil)
+          (my/audio-use-mic "alsa_input.usb-K66")
+          (should-not (assoc "set-card-profile" calls))))
       ;; a call that wandered off (recording the K66 itself) comes back to it
       (setq chrome-on 58 moved nil)
       (cl-letf (((symbol-function 'my/audio-through-ee-p) (lambda () t))

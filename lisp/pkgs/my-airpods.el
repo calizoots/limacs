@@ -366,10 +366,26 @@ model says.  Restarts the connection to them."
                                        "3" "pactl" args)))
       (buffer-string))))
 
+(defun my/audio--airpods-mic-name ()
+  "The name the AirPods' mic will have (it exists only in headset mode)."
+  (when-let ((address (plist-get my/airpods--state :address)))
+    (concat "bluez_input." address)))
+
 (defun my/audio-mics ()
-  "Microphones to choose from: a list of (NAME . LABEL), monitors left out."
-  (let ((json (my/audio--pactl "-f" "json" "list" "sources")))
-    (delq nil
+  "Microphones to choose from: a list of (NAME . LABEL), monitors left out.
+The AirPods' mic is there while they're connected, even in music mode,
+where it doesn't exist yet (picking it switches them to headset)."
+  (let* ((json (my/audio--pactl "-f" "json" "list" "sources"))
+         (mics (my/audio--mics-from json))
+         (airpods (my/audio--airpods-mic-name)))
+    (if (and airpods (my/airpods-connected-p) (not (assoc airpods mics)))
+        (append mics (list (cons airpods (format "%s (call quality while it's on)"
+                                                 (or (plist-get my/airpods--state :name) "AirPods")))))
+      mics)))
+
+(defun my/audio--mics-from (json)
+  "The (NAME . LABEL) microphones in pactl's JSON list of sources."
+  (delq nil
           (mapcar (lambda (source)
                     (let* ((name (alist-get 'name source))
                            (props (alist-get 'properties source))
@@ -385,7 +401,7 @@ model says.  Restarts the connection to them."
                                     (t name))))))
                   (and json (ignore-errors
                               (json-parse-string json :object-type 'alist :array-type 'list
-                                                 :null-object nil :false-object nil)))))))
+                                                 :null-object nil :false-object nil))))))
 
 (defun my/audio--json (&rest args)
   "pactl -f json ARGS, parsed (a list of alists), or nil."
@@ -457,40 +473,76 @@ Emacs never waits."
                                 (setq my/audio--feeding nil)
                                 (message "Microphone: couldn't patch %s into EasyEffects" name))))))))
 
+(defvar my/audio--waiting nil "The timer waiting for a mic to appear.")
+
+(defun my/audio--when-source (name fn)
+  "Call FN once source NAME exists: now, or (the AirPods' mic, just
+switched on) when it appears, trying for a few seconds without blocking."
+  (declare (indent 1))
+  (when my/audio--waiting (cancel-timer my/audio--waiting) (setq my/audio--waiting nil))
+  (let ((there (lambda () (or (not (string-prefix-p "bluez_input." name))
+                              (assoc name (my/audio--mics-from
+                                           (my/audio--pactl "-f" "json" "list" "sources")))))))
+    (if (funcall there)
+        (funcall fn)
+      (let ((end (+ (float-time) 5)))
+        (setq my/audio--waiting
+              (run-at-time 0.3 0.3
+                           (lambda ()
+                             (cond ((funcall there)
+                                    (cancel-timer my/audio--waiting)
+                                    (setq my/audio--waiting nil)
+                                    (funcall fn))
+                                   ((> (float-time) end)
+                                    (cancel-timer my/audio--waiting)
+                                    (setq my/audio--waiting nil)
+                                    (message "Microphone: the AirPods' mic didn't appear"))))))))))
+
+(defun my/audio--music-again (card)
+  "Put the AirPods (CARD) back in music mode after their mic.
+Off for a moment first: straight from headset back to AAC, they can keep
+the music link open yet play nothing."
+  (my/audio--pactl "set-card-profile" card "off")
+  (run-at-time 1 nil #'my/audio--pactl "set-card-profile" card "a2dp-sink"))
+
 (defun my/audio-use-mic (name)
   "Make NAME the microphone (the AirPods' switches them to headset).
 With EasyEffects running, NAME feeds it (patched live) and apps keep
 recording Easy Effects Source: voice isolation for every mic."
   (let* ((card (my/audio--airpods-card))
          (airpods (string-prefix-p "bluez_input." name))
+         (was-airpods (string-prefix-p "bluez_input." (or (my/audio-current-mic) "")))
          (ee (my/audio-through-ee-p)))
     (when card
-      (if airpods
-          (progn
-            (unless (string-prefix-p "bluez_input." (or (my/audio-current-mic) ""))
-              (setq my/audio--mic-before (my/audio-current-mic)))
-            (my/audio--pactl "set-card-profile" card "headset-head-unit"))
-        ;; music quality again
-        (my/audio--pactl "set-card-profile" card "a2dp-sink")))
+      (cond (airpods
+             (unless was-airpods
+               (setq my/audio--mic-before (my/audio-current-mic)))
+             (my/audio--pactl "set-card-profile" card "headset-head-unit"))
+            ;; music quality again, only when coming from their mic (so
+            ;; picking the K66 never blips what you're hearing)
+            (was-airpods (my/audio--music-again card))))
     (let ((apps-record (if ee "easyeffects_source" name)))
       (when ee (my/audio--feed-ee name))
       ;; new recordings, and the ones going now (a call doesn't follow
-      ;; the default by itself)
-      (unless (equal (my/audio-mic) apps-record)
-        (my/audio--pactl "set-default-source" apps-record))
-      (my/audio--move-recordings apps-record))
+      ;; the default by itself); the AirPods' mic appears a moment after
+      ;; they switch to headset, so without EasyEffects that waits for it
+      (my/audio--when-source apps-record
+        (lambda ()
+          (unless (equal (my/audio-mic) apps-record)
+            (my/audio--pactl "set-default-source" apps-record))
+          (my/audio--move-recordings apps-record))))
     ;; the tray shows it without asking pactl on every redisplay
     (setq my/airpods--state (plist-put my/airpods--state :mic airpods))
     (unless ee
       (message "Microphone: %s" (or (cdr (assoc name (my/audio-mics))) name)))
     (my/airpods--changed)))
 
-(defvar my/audio-offer-airpods-mic nil
+(defvar my/audio-offer-airpods-mic t
   "Non-nil: the AirPods' mic is one of the mics to pick.
-Off: their mic needs the headset profile, whose audio link (SCO) this
-PC's MediaTek Bluetooth breaks (\"corrupted SCO packet\"): silence both
-ways, and the link can drop.  Turn it on with a Bluetooth that handles
-headset audio (or once a kernel update fixes it).")
+Their mic needs the headset profile (call quality both ways while it's
+on).  Kernels before 7.3 broke its audio link (SCO) on this PC's
+MediaTek Bluetooth (\"corrupted SCO packet\": silence); turn this off if
+that comes back.")
 
 (defun my/audio-mic-choices ()
   "Mics to pick from: the real ones (EasyEffects' own output isn't one;
@@ -816,6 +868,8 @@ set in EasyEffects."
       (my/music--title-bar "AirPods" "RET pick  o n t a mode  N next  m mic  c connect  d disconnect  g refresh  q close"
                            '(("nf-cod-refresh" "↻" "Refresh  (g)" my/airpods-page-refresh)
                              ("nf-cod-close" "✕" "Close  (q)" quit-window)))
+  ;; beside the code it's a panel (activity-bar.el titles it); this is for a
+  ;; window of its own
     " AirPods"))
 
 (define-derived-mode my/airpods-page-mode special-mode "AirPods"
