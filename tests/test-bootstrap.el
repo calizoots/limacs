@@ -30,4 +30,18 @@
     (should (string-prefix-p (expand-file-name "lisp/extpkgs/" my-test-root)
                              (locate-library lib)))))
 
+(require 'platform)
+
+(ert-deftest bootstrap/mac-tool-folders-go-first-once-and-only-if-there ()
+  (let* ((dir (make-temp-file "tools" t))
+         (missing (expand-file-name "not-there" dir))
+         (exec-path (list "/usr/bin" dir))
+         (process-environment (cons (concat "PATH=/usr/bin" path-separator dir) process-environment)))
+    (unwind-protect
+        (progn
+          (my/platform-add-tool-dirs (list dir missing))
+          (should (equal exec-path (list dir "/usr/bin")))
+          (should (equal (getenv "PATH") (concat dir path-separator "/usr/bin"))))
+      (delete-directory dir t))))
+
 ;;; test-bootstrap.el ends here
