@@ -30,6 +30,8 @@
       lsp-session-file (expand-file-name "lsp-session" my-test-sandbox)
       recentf-save-file (expand-file-name "recentf" my-test-sandbox)
       project-list-file (expand-file-name "projects" my-test-sandbox)
+      ;; your saved Settings (Follow Claude on would start a real watch)
+      my/settings-file (expand-file-name "settings.eld" my-test-sandbox)
       ;; the music player's queue, cache, socket and state
       emms-directory (expand-file-name "emms/" my-test-sandbox)
       emms-history-file (expand-file-name "emms/history" my-test-sandbox)
