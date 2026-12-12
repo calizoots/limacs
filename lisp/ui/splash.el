@@ -340,6 +340,7 @@
        (not (window-minibuffer-p window))
        (not (window-parameter window 'window-side))
        (not (window-parameter window 'my-activity-bar))
+       (not (window-parameter window 'my/column))      ; the right column's panels
        (not (and (fboundp 'my/activity--sidebar-p) (my/activity--sidebar-p window)))))
 
 (defun my/splash--keep-code-area (fn &optional window)

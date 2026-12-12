@@ -557,9 +557,11 @@ SKIPPED-P tells whether a path's drive was skipped."
   (funcall my/session--skipped-p path))
 
 (defun my/session--leave-side-window ()
-  "Select a normal window if a side panel (Run, containers...) has focus."
-  (when (window-parameter (selected-window) 'window-side)
-    (when-let ((main (seq-find (lambda (w) (not (window-parameter w 'window-side)))
+  "Select a normal window if a panel (Run, Claude, containers...) has focus."
+  (when (or (window-parameter (selected-window) 'window-side)
+            (window-parameter (selected-window) 'my/column))
+    (when-let ((main (seq-find (lambda (w) (not (or (window-parameter w 'window-side)
+                                                    (window-parameter w 'my/column))))
                                (window-list nil 'nomini))))
       (select-window main))))
 

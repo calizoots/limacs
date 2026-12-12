@@ -89,7 +89,7 @@
                 (my/panel-back here))
               (should (= (length (funcall tab-bar-tabs-function)) tabs))
               (let ((back (get-buffer-window buffer)))
-                (should (window-parameter back 'window-side))
+                (should (my/column-window-p back))           ; the right column
                 (should (eq (my/panel-kind back) 'claude))
                 (should-not (buffer-local-value 'my/panel--kind buffer)))))
         (kill-buffer buffer)))))
@@ -144,103 +144,46 @@
       (my/music--menu-click nil (lambda () nil))
       (should selected))))
 
-(defmacro my-test-with-tree-and-code (&rest body)
-  "BODY in a tab with a tree-like sidebar window and one code window."
-  `(save-window-excursion
-     (my-test-plain-windows)
-     (let ((tree (split-window (selected-window) 30 'left)))
-       (set-window-parameter tree 'my-activity-git t) ; counts as the sidebar
-       ,@body)))
-
-(ert-deftest ui/right-panels-take-turns-past-the-window-limit ()
-  ;; tree | code | Claude is 3: AirPods takes Claude's place, and back
-  (let ((claude (get-buffer-create "*claude-code[proj]*"))
-        (airpods (get-buffer-create " *test airpods*"))
-        (this-command 'my/activity-click)
-        (my/panel-max-windows 3))
-    (unwind-protect
-        (my-test-with-tree-and-code
-         (display-buffer-in-side-window claude '((side . right) (slot . 0)))
-         (should (= (length (my/panel--counted-windows)) 3))
-         (display-buffer-in-side-window airpods '((side . right) (slot . 1)))
-         (should (get-buffer-window airpods))
-         (should-not (get-buffer-window claude))
-         (display-buffer-in-side-window claude '((side . right) (slot . 0)))
-         (should (get-buffer-window claude))
-         (should-not (get-buffer-window airpods))
-         (should (window-live-p tree))
-         (should (= (length (my/panel--counted-windows)) 3))
-         ;; a higher limit: both fit
-         (let ((my/panel-max-windows 4))
-           (display-buffer-in-side-window airpods '((side . right) (slot . 1)))
-           (should (get-buffer-window airpods))
-           (should (get-buffer-window claude))))
-      (kill-buffer claude)
-      (kill-buffer airpods))))
-
-(ert-deftest ui/the-window-limit-asks-before-closing-code-and-never-closes-the-tree ()
-  (let ((panel (get-buffer-create " *test panel*"))
-        (this-command 'my/activity-click)
-        (my/panel-max-windows 3))
-    (unwind-protect
-        (my-test-with-tree-and-code
-         (let ((other (split-window (selected-window) nil 'right)))
-           ;; tree | code | code: no panel to swap; "no" keeps both code windows
-           (display-buffer-in-side-window panel '((side . right)))
-           (should (window-live-p other))
-           (should (window-live-p tree))
-           (delete-window (get-buffer-window panel))
-           ;; "yes" closes the other code window, not this one, not the tree
-           (cl-letf (((symbol-function 'y-or-n-p) (lambda (&rest _) t)))
-             (display-buffer-in-side-window panel '((side . right))))
-           (should-not (window-live-p other))
-           (should (window-live-p tree))
-           (should (get-buffer-window panel))))
-      (kill-buffer panel))))
-
-(ert-deftest ui/the-window-limit-leaves-sessions-and-timers-alone ()
-  (let ((a (get-buffer-create " *test a*"))
-        (b (get-buffer-create " *test b*"))
-        (my/panel-max-windows 3))
-    (unwind-protect
-        (my-test-with-tree-and-code
-         (display-buffer-in-side-window a '((side . right) (slot . 0)))
-         (let ((this-command nil))              ; a timer
-           (display-buffer-in-side-window b '((side . right) (slot . 1))))
-         (should (and (get-buffer-window a) (get-buffer-window b)))
-         (delete-window (get-buffer-window b))
-         (let ((this-command 'my/session-load) (my/panel-room-off t))
-           (display-buffer-in-side-window b '((side . right) (slot . 1))))
-         (should (and (get-buffer-window a) (get-buffer-window b))))
-      (kill-buffer a)
-      (kill-buffer b))))
-
-(ert-deftest ui/the-terminal-takes-claudes-place-until-claude-is-opened-again ()
-  (let* ((claude (get-buffer-create "*claude-code[proj]*"))
-        (term (get-buffer-create " *test terminal*"))
-        (show-claude (lambda () (display-buffer-in-side-window claude '((side . right))))))
+(ert-deftest ui/airpods-is-a-panel-whose-title-bar-is-a-handle ()
+  (let ((buffer (get-buffer-create " *test airpods page*")))
     (unwind-protect
         (save-window-excursion
           (my-test-plain-windows)
-          (cl-letf (((symbol-function 'my/activity--terminal-in-p)
-                     (lambda (b _) (eq b term))))
-            (funcall show-claude)
-            (my/activity-terminal)                     ; Claude goes
-            (should (my/activity-terminal-p))
-            (should-not (my/activity-claude-p))
-            (funcall show-claude)                      ; forced back: both stay
-            (should (my/activity-terminal-p))
-            (should (my/activity-claude-p))
-            (my/activity-terminal)                     ; terminal closed: normal again
-            (my/activity-terminal)
-            (should-not (my/activity-claude-p))
-            (my/activity-terminal)
-            (funcall show-claude)
-            (let ((my/terminal-replaces-claude nil))  ; turned off
-              (my/activity-terminal)
-              (should (my/activity-claude-p)))))
-      (kill-buffer claude)
-      (kill-buffer term))))
+          (with-current-buffer buffer (my/airpods-page-mode))
+          (let ((window (display-buffer-in-side-window buffer '((side . right)))))
+            (should (eq (my/panel-kind window) 'airpods))
+            (should (my/panel--draggable-p window))
+            (my/panel-decorate)
+            (let* ((header (window-parameter window 'header-line-format))
+                   (title (seq-find (lambda (part) (and (stringp part) (string-match-p "AIRPODS" part)))
+                                    header)))
+              (should title)
+              (should (eq (get-text-property 0 'local-map title) my/panel-title-map))
+              (should (seq-some (lambda (part) (and (stringp part) (string-match-p "RET pick" part)))
+                                header)))))
+      (kill-buffer buffer))))
+
+(ert-deftest ui/borders-are-wide-to-grab-but-drawn-1px ()
+  (let ((saved my/divider-grab))
+    (unwind-protect
+        (progn
+          (setq my/divider-grab 6)
+          (my/divider-apply)
+          (should (= window-divider-default-right-width 6))
+          ;; stacked: thin, so no gap above the panel below, but the line still drawn
+          (should (= window-divider-default-bottom-width 4))
+          ;; one line, the rest the background
+          (should-not (equal (face-foreground 'window-divider-first-pixel)
+                             (face-foreground 'window-divider)))
+          (should (equal (face-foreground 'window-divider)
+                         (face-foreground 'window-divider-last-pixel)))
+          ;; under 3px Emacs draws it all in one face: that's the line then
+          (setq my/divider-grab 1)
+          (my/divider-apply)
+          (should (equal (face-foreground 'window-divider-first-pixel)
+                         (face-foreground 'window-divider))))
+      (setq my/divider-grab saved)
+      (my/divider-apply))))
 
 (ert-deftest ui/closing-one-of-two-code-windows-still-closes ()
   (save-window-excursion

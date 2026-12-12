@@ -32,6 +32,7 @@
 (require 'subr-x)
 (require 'tabs)
 (require 'nerd-icons nil t)
+(require 'panel-layout)                 ; the right column, the bottom strip, dragging
 
 (declare-function nerd-icons-codicon "nerd-icons")
 (declare-function nerd-icons-mdicon "nerd-icons")
@@ -39,6 +40,8 @@
 (declare-function evil-define-key "evil-core")
 (declare-function my/claude-toggle "my-claude")
 (declare-function claude-code-ide--display-buffer-in-side-window "claude-code-ide")
+(declare-function my/airpods-page "my-airpods")
+(declare-function my/airpods-page-refresh "my-airpods")
 
 (defvar neo-window-width)
 (defvar neo-display-action)
@@ -88,17 +91,16 @@
            (eq (buffer-local-value 'major-mode (window-buffer window)) 'neotree-mode))))
 
 (defun my/activity--editor-window ()
-  "The code window to use instead of the sidebar."
+  "The code window to use instead of the sidebar (or the right column)."
   (or (let ((right (window-in-direction 'right (selected-window))))
-        (and right (not (window-parameter right 'window-side)) right))
-      (seq-find (lambda (w) (not (or (window-parameter w 'window-side)
-                                     (my/activity--sidebar-p w))))
-                (window-list nil 'nomini))))
+        (and (my/code-window-p right) right))
+      (car (my/code-windows))))
 
 (defun my/activity--not-in-sidebar (fn &rest args)
-  "Run FN (`display-buffer') from the code area when the sidebar has focus,
-so nothing opens by splitting the tree."
-  (let ((editor (and (my/activity--sidebar-p (selected-window))
+  "Run FN (`display-buffer') from the code area when the sidebar or the
+right column has focus, so nothing opens by splitting them."
+  (let ((editor (and (or (my/activity--sidebar-p (selected-window))
+                         (my/column-window-p (selected-window)))
                      (my/activity--editor-window))))
     (if editor
         (with-selected-window editor (apply fn args))
@@ -106,61 +108,7 @@ so nothing opens by splitting the tree."
 
 (advice-add 'display-buffer :around #'my/activity--not-in-sidebar)
 
-;;; room on the right: panels take turns instead of squeezing in
-;; ---------------------------------------------------------------------
-
-;; Claude, AirPods and the containers live on the right.  With the tree,
-;; the code and one of them open, opening another swaps it in for the one
-;; there.  The tree is never closed for room; a code window only if you
-;; say so.
-
-(defvar my/panel-max-windows 3
-  "Most windows side by side in a tab (the tree, code, the right-hand
-panels; not the bar or the bottom panels).  Opening a right-hand panel past
-this closes the one already on the right; 0 never does.")
-
-(defvar my/panel-room-off nil
-  "Non-nil: no limit (while a session puts its windows back).")
-
-(defun my/panel--counted-windows ()
-  "The tab's windows that count towards `my/panel-max-windows'."
-  (seq-remove (lambda (w) (or (equal (buffer-name (window-buffer w)) my/activity-buffer)
-                              (memq (window-parameter w 'window-side) '(top bottom))))
-              (window-list nil 'nomini)))
-
-(defun my/panel--oldest (windows)
-  "The window in WINDOWS used least recently."
-  (car (sort (copy-sequence windows)
-             (lambda (a b) (< (window-use-time a) (window-use-time b))))))
-
-(defun my/panel--make-room (buffer)
-  "Before BUFFER opens on the right: keep within `my/panel-max-windows'.
-The right-hand panels go first; then a code window, only if you agree."
-  (when (and (> my/panel-max-windows 0) (not my/panel-room-off)
-             this-command                ; something you did, not a timer
-             (not (get-buffer-window buffer)))
-    (let ((full (lambda () (>= (length (my/panel--counted-windows)) my/panel-max-windows)))
-          right)
-      (while (and (funcall full)
-                  (setq right (seq-filter (lambda (w) (eq (window-parameter w 'window-side) 'right))
-                                          (window-list nil 'nomini))))
-        (delete-window (my/panel--oldest right)))
-      (when (funcall full)
-        (let* ((code (seq-remove (lambda (w) (or (window-parameter w 'window-side)
-                                                 (my/activity--sidebar-p w)))
-                                 (window-list nil 'nomini)))
-               (other (my/panel--oldest (remq (selected-window) code))))
-          ;; never the last code window, and never without asking
-          (when (and (cdr code) other
-                     (y-or-n-p (format "No room for %s: close the window showing %s? "
-                                       (buffer-name buffer) (buffer-name (window-buffer other)))))
-            (delete-window other)))))))
-
-(defun my/panel--room-before-side (buffer alist)
-  (when (eq (alist-get 'side alist) 'right)
-    (my/panel--make-room buffer)))
-
-(advice-add 'display-buffer-in-side-window :before #'my/panel--room-before-side)
+;; where panels go (the right column, the bottom strip, dragging): panel-layout.el
 
 ;;; what each icon does
 ;; ---------------------------------------------------------------------
@@ -238,7 +186,7 @@ Opening Claude again keeps the terminal: then both stay, until one closes.")
   "Close Claude's right-hand window, if `my/terminal-replaces-claude'."
   (when my/terminal-replaces-claude
     (dolist (window (my/activity-claude-p))
-      (when (eq (window-parameter window 'window-side) 'right)
+      (when (my/column-window-p window)
         (delete-window window)))))
 
 (defun my/activity-terminal ()
@@ -374,8 +322,7 @@ Opening Claude again keeps the terminal: then both stay, until one closes.")
     (set-face-attribute 'my/activity-hover nil :foreground fg)
     ;; light 1px lines between every pane, so each one reads as a box
     (let ((line (my/tab--mix fg bg (if dark 0.16 0.20))))
-      (dolist (face '(window-divider window-divider-first-pixel window-divider-last-pixel))
-        (set-face-attribute face nil :foreground line))
+      (when (fboundp 'my/divider-apply) (my/divider-apply))
       (set-face-attribute 'vertical-border nil :foreground line))
     (when-let ((buf (get-buffer my/activity-buffer)))
       (with-current-buffer buf (my/activity--style)))))
@@ -521,12 +468,14 @@ Opening Claude again keeps the terminal: then both stay, until one closes.")
             ((window-parameter window 'my-containers-panel) 'containers)
             ((window-parameter window 'my-problems-panel) 'problems)
             ((my/claude-buffer-p buffer) 'claude)
+            ((derived-mode-p 'my/airpods-page-mode) 'airpods)
             ((derived-mode-p 'flycheck-error-list-mode) 'problems)))))
 
 (defun my/panel--title (kind)
   (pcase kind
     ('explorer "EXPLORER") ('git "SOURCE CONTROL") ('terminal "TERMINAL")
-    ('run "RUN") ('containers "CONTAINERS") ('problems "PROBLEMS") ('claude "CLAUDE CODE")))
+    ('run "RUN") ('containers "CONTAINERS") ('problems "PROBLEMS") ('claude "CLAUDE CODE")
+    ('airpods "AIRPODS")))
 
 (defun my/panel--hints (buffer)
   "BUFFER's own key hints (its header line, minus its title), if it has some."
@@ -555,16 +504,20 @@ Opening Claude again keeps the terminal: then both stay, until one closes.")
                              map))))
 
 (defun my/panel--header (window kind)
-  (let ((hints (unless (memq kind '(terminal claude)) (my/panel--hints (window-buffer window)))))
-    `(" " ,(propertize (my/panel--title kind) 'face 'my/panel-title)
-      ,(if (and hints (not (string-empty-p hints)))
-           ;; trimmed so the buttons always fit
-           (concat "   " (propertize (truncate-string-to-width
-                                      hints (max 0 (- (window-total-width window)
-                                                      (length (my/panel--title kind)) 16))
-                                      nil nil "…")
-                                     'face 'my/panel-hint))
-         "")
+  (let ((hints (pcase kind
+                 ((or 'terminal 'claude) nil)
+                 ('airpods (bound-and-true-p my/airpods-page-keys))
+                 (_ (my/panel--hints (window-buffer window))))))
+    `(,(my/panel--grip " ") ,(my/panel--grip (propertize (my/panel--title kind) 'face 'my/panel-title))
+      ,(my/panel--grip
+        (if (and hints (not (string-empty-p hints)))
+            ;; trimmed so the buttons always fit
+            (concat "   " (propertize (truncate-string-to-width
+                                       hints (max 0 (- (window-total-width window)
+                                                       (length (my/panel--title kind)) 16))
+                                       nil nil "…")
+                                      'face 'my/panel-hint))
+          ""))
       ,@(my/panel--right
          (concat (my/panel--extra-buttons kind)
                  (unless (eq kind 'explorer)
@@ -592,11 +545,13 @@ refresh, ⋯; Problems: its counts, which filter)."
                                      "Follow its edits as it makes them  (SPC a f)")
                                    (lambda (_window) (call-interactively #'my/claude-follow-mode)))
                ""))
+    ('airpods (my/panel--button (my/panel--icon "nf-cod-refresh" "↻") "Refresh  (g)"
+                                (lambda (window) (with-selected-window window (my/airpods-page-refresh)))))
     (_ "")))
 
 (defun my/panel--right (buttons)
   "BUTTONS pushed flush against the right edge (measured in pixels)."
-  (list (propertize " " 'display `(space :align-to (- right (,(string-pixel-width buttons)))))
+  (list (my/panel--grip (propertize " " 'display `(space :align-to (- right (,(string-pixel-width buttons))))))
         buttons))
 
 (defun my/panel--tab-header (window)
@@ -648,6 +603,61 @@ refresh, ⋯; Problems: its counts, which filter)."
         (my/activity-explorer)
       (delete-window window))
     (my/activity-render)))
+
+;;; the title bar as a handle: drag it, double-click it, right-click it
+;; ---------------------------------------------------------------------
+
+;; Drag a panel's title to the bottom strip or the right column (where a
+;; drop lands, and the preview: panel-layout.el).  Double-click the title
+;; for its usual size; right-click it for a menu.
+
+(defvar my/panel-title-map
+  (let ((map (make-sparse-keymap)))
+    (define-key map [header-line down-mouse-1] #'my/panel-drag)
+    (define-key map [header-line double-mouse-1] #'my/panel-reset-size-click)
+    (define-key map [header-line mouse-3] #'my/panel-title-menu)
+    map)
+  "The title bar of a panel, outside its buttons.")
+
+(defun my/panel--grip (string)
+  "STRING as part of a title bar you can drag (buttons keep their own map)."
+  (propertize string 'local-map my/panel-title-map))
+
+(defun my/panel--usual-width (kind window)
+  "Columns KIND's panel has on the right (total, like `window-total-width')."
+  (pcase kind
+    ('claude (+ (bound-and-true-p claude-code-ide-window-width)
+                (- (window-total-width window) (window-body-width window))))
+    ('containers (bound-and-true-p my/containers-panel-width))
+    ('airpods (bound-and-true-p my/airpods-page-width))))
+
+(defun my/panel--usual-height (kind)
+  "Lines KIND's panel has at the bottom."
+  (let ((share (pcase kind
+                 ('run (bound-and-true-p my/run-panel-height))
+                 ('problems (bound-and-true-p my/problems-height)))))
+    (cond ((integerp share) share)
+          (t (round (* (or share 0.3) (frame-height)))))))
+
+(defun my/panel-reset-size (&optional window)
+  "Give the panel in WINDOW its usual size.  In the right column: its usual
+width, and two panels there share its height half and half."
+  (interactive)
+  (let* ((window (or window (selected-window)))
+         (kind (my/panel-kind window)))
+    (cond
+     ((my/column-window-p window)
+      (when-let ((width (my/panel--usual-width kind window)))
+        (ignore-errors (window-resize window (- width (window-total-width window)) t 'preserved)))
+      (when (cdr (my/column-windows (window-frame window)))
+        (ignore-errors (balance-windows (window-parent window)))))
+     ((eq (window-parameter window 'window-side) 'bottom)
+      (ignore-errors
+        (window-resize window (- (my/panel--usual-height kind) (window-total-height window)) nil t))))))
+
+(defun my/panel-reset-size-click (event)
+  (interactive "e")
+  (my/panel-reset-size (posn-window (event-start event))))
 
 (defun my/panel--tab-id ()
   "An id for the selected tab (kept in its params), made the first time."
@@ -715,6 +725,7 @@ refresh, ⋯; Problems: its counts, which filter)."
     ('problems (select-window (my/problems--display buffer)))
     ('claude (require 'claude-code-ide)
              (select-window (claude-code-ide--display-buffer-in-side-window buffer)))
+    ('airpods (my/airpods-page))
     (_ (select-window (display-buffer-in-side-window buffer '((side . bottom) (slot . 1)))))))
 
 (defun my/panel-back (&optional window)
@@ -875,6 +886,8 @@ SIZE is (WIDTH . HEIGHT) in pixels."
     (setq my/activity--pending t)
     (run-at-time 0 nil (lambda ()
                          (setq my/activity--pending nil)
+                         ;; an older session's right-hand side windows join the column
+                         (my/column-adopt)
                          (my/activity-ensure)))))
 
 (defun my/activity--changed ()
@@ -887,10 +900,34 @@ SIZE is (WIDTH . HEIGHT) in pixels."
 (with-eval-after-load 'my-session
   (advice-add 'my/session-load :after (lambda (&rest _) (my/activity--now))))
 
-(setq window-divider-default-places t
-      window-divider-default-right-width 1
-      window-divider-default-bottom-width 1)
-(window-divider-mode 1)
+;; the lines between windows: 1px to look at, wider to grab.  The rest of
+;; the divider is painted the background, so it looks the same but the
+;; mouse catches it (and shows the resize arrow) a few pixels around it.
+(defvar my/divider-grab 6
+  "Pixels of each divider that catch the mouse for resizing (the line
+itself stays 1px).")
+
+(defun my/divider-apply (&rest _)
+  "Size the dividers for `my/divider-grab', and paint them."
+  ;; borders between stacked windows stay thin: their blank part sat as a
+  ;; gap above the panel below (the terminal's title).  4px is the least
+  ;; that still draws the line across (3 does for side ones); up/down
+  ;; resizing also has the status bar
+  (setq window-divider-default-places t
+        window-divider-default-right-width my/divider-grab
+        window-divider-default-bottom-width (min my/divider-grab 4))
+  (let* ((bg (my/tab--face-color 'default :background "#1e1f22"))
+         (fg (my/tab--face-color 'default :foreground "#dfe1e5"))
+         (line (my/tab--mix fg bg (if (< (my/tab--luma bg) 0.5) 0.16 0.20))))
+    ;; the first pixel is the line; Emacs paints dividers under 3px all in
+    ;; the main face, so then that one is the line too
+    (set-face-attribute 'window-divider-first-pixel nil :foreground line)
+    (set-face-attribute 'window-divider nil :foreground (if (>= my/divider-grab 3) bg line))
+    (set-face-attribute 'window-divider-last-pixel nil :foreground (if (>= my/divider-grab 3) bg line)))
+  (window-divider-mode -1)
+  (window-divider-mode 1))
+
+(my/divider-apply)                      ; and again with every theme (below)
 
 (my/activity--load-hidden)
 (my/activity-apply-theme)

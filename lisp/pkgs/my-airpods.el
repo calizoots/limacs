@@ -863,13 +863,17 @@ set in EasyEffects."
   (mouse-set-point event)
   (my/airpods-page-do))
 
+(defvar my/airpods-page-keys
+  "RET pick  o n t a mode  N next  m mic  c connect  d disconnect  g refresh  q close"
+  "The page's keys, for its title bar.")
+
 (defun my/airpods-page--title ()
-  (if (fboundp 'my/music--title-bar)
-      (my/music--title-bar "AirPods" "RET pick  o n t a mode  N next  m mic  c connect  d disconnect  g refresh  q close"
-                           '(("nf-cod-refresh" "↻" "Refresh  (g)" my/airpods-page-refresh)
-                             ("nf-cod-close" "✕" "Close  (q)" quit-window)))
   ;; beside the code it's a panel (activity-bar.el titles it); this is for a
   ;; window of its own
+  (if (fboundp 'my/music--title-bar)
+      (my/music--title-bar "AirPods" my/airpods-page-keys
+                           '(("nf-cod-refresh" "↻" "Refresh  (g)" my/airpods-page-refresh)
+                             ("nf-cod-close" "✕" "Close  (q)" quit-window)))
     " AirPods"))
 
 (define-derived-mode my/airpods-page-mode special-mode "AirPods"

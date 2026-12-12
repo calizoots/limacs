@@ -154,8 +154,18 @@
 
 (my/defsetting 'max-windows
   :section "Appearance" :title "Windows side by side" :type 'number :min 0 :max 8 :step 1
-  :doc "Past this (tree, code and right-hand panels), a right-hand panel like Claude or AirPods takes the other's place; the tree is never closed, a code window only if you say so.  0: no limit."
+  :doc "The tree, the code windows and the right column (one, however many panels it holds).  Opening the column past this offers to close a code window; the tree is never closed.  0: no limit."
   :var 'my/panel-max-windows)
+
+(my/defsetting 'column-max
+  :section "Appearance" :title "Panels stacked on the right" :type 'number :min 1 :max 3 :step 1
+  :doc "How many panels (Claude, AirPods, Containers) the right column holds, one above the other, when you drag them there.  Opening one from the bar takes the place of the one used least recently."
+  :var 'my/column-max)
+
+(my/defsetting 'drop-label
+  :section "Appearance" :title "Say where a dragged panel lands" :type 'toggle
+  :doc "An icon and a word in the middle of the drop preview; off: just the coloured box."
+  :var 'my/panel-drop-label)
 
 (my/defsetting 'menu-titles
   :section "Appearance" :title "Menu names" :type 'toggle
@@ -166,6 +176,12 @@
   :section "Appearance" :title "Keys in menus" :type 'toggle :default nil
   :doc "Show each menu item's key on the right.  Makes menus wider, with a gap before the edge."
   :var 'my/menu-keys)
+
+(my/defsetting 'divider-grab
+  :section "Appearance" :title "Window borders: grab area" :type 'number :min 1 :max 12 :step 1
+  :doc "Pixels around each border that catch the mouse for resizing; the line itself stays 1px."
+  :var 'my/divider-grab
+  :set (lambda (n) (setq my/divider-grab n) (when (fboundp 'my/divider-apply) (my/divider-apply))))
 
 (my/defsetting 'terminal-replaces-claude
   :section "Appearance" :title "Terminal takes Claude's place" :type 'toggle
