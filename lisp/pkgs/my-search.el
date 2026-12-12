@@ -18,6 +18,13 @@
 ;;             playlists; picking one lists what to do (RET RET plays)
 ;;   C-RET     pick and do the first option straight away
 ;;
+;; Typed into either search:
+;;
+;;   /word SPC  only that kind, by its name: /buffers, /buf, /files,
+;;              /tabs, /music, /run...
+;;   +.el       only what ends in .el (+el works too); with other words:
+;;              "+.rs main"
+;;
 ;; Built on consult's multi-source reading, shown in the vertico popup.
 
 (require 'cl-lib)
@@ -30,6 +37,7 @@
 (defvar vertico-posframe-width)
 (defvar vertico-posframe-height)
 (defvar vertico-count)
+(defvar orderless-style-dispatchers)
 (defvar my/music-mode-map)
 
 ;;; settings
@@ -209,6 +217,9 @@
      ,(lambda ()
         (let ((seen (make-hash-table :test #'equal))
               recent rest)
+          ;; what Quick already offers (Volume, Music, Settings...) isn't listed twice
+          (dolist (command (my/search--quick-commands))
+            (puthash (symbol-name command) t seen))
           (dolist (name extended-command-history)
             (when (and (not (gethash name seen)) (commandp (intern-soft name)))
               (puthash name t seen)
@@ -238,6 +249,18 @@
   (interactive)
   (setq my/search--quick t)
   (vertico-exit))
+
+(defun my/search--quick-commands ()
+  "Every named command a Quick entry runs, itself or from its list."
+  (let (commands)
+    (dolist (entry (bound-and-true-p my/search-quick))
+      (let ((what (nth 2 entry)))
+        (if (and (symbolp what) what)
+            (push what commands)
+          (dolist (item (ignore-errors (my/search--flatten (funcall what))))
+            (when (and (symbolp (cdr item)) (cdr item))
+              (push (cdr item) commands))))))
+    commands))
 
 (defun my/search--flatten (items &optional prefix)
   "Menu ITEMS (see `my/menu') as a list of (LABEL . COMMAND)."
@@ -744,6 +767,74 @@ Pages like Music or Services aren't, whatever folder they were opened from."
   "C-<return>" #'my/search-quick-exit
   "C-RET" #'my/search-quick-exit)
 
+;;; /kind and +.ext in the query
+;; ---------------------------------------------------------------------
+
+(defvar my/search--kinds nil
+  "The sources of the search that's open, for /word.")
+
+(defun my/search--kind-names (sources)
+  "(KEY . NAME) for SOURCES: each one's name and its narrow label."
+  (mapcan (lambda (source)
+            (let* ((plist (if (symbolp source) (symbol-value source) source))
+                   (narrow (plist-get plist :narrow))
+                   (key (if (consp narrow) (car narrow) narrow)))
+              (when key
+                (delq nil (list (cons key (plist-get plist :name))
+                                (and (consp narrow) (cons key (cdr narrow))))))))
+          sources))
+
+(defun my/search--kind-for (word sources)
+  "The narrow key of the kind in SOURCES that WORD names, or nil.
+Best first: the whole name, a whole word of it, the start of the name,
+the start of a word; among equals, the one whose key is WORD's first
+letter (/files: Project files, f, over Recent files, r)."
+  (let* ((word (downcase word))
+         (score (lambda (name)
+                  (let ((name (downcase name))
+                        (words (split-string (downcase name))))
+                    (cond ((equal name word) 4)
+                          ((member word words) 3)
+                          ((string-prefix-p word name) 2)
+                          ((seq-some (lambda (w) (string-prefix-p word w)) words) 1)
+                          (t 0)))))
+         (best nil) (best-score 0))
+    (dolist (kind (my/search--kind-names sources))
+      (let ((s (+ (* 2 (funcall score (cdr kind)))
+                  (if (eq (car kind) (aref word 0)) 1 0))))
+        (when (and (> (funcall score (cdr kind)) 0) (> s best-score))
+          (setq best (car kind) best-score s))))
+    best))
+
+(defun my/search--slash-narrow ()
+  "After \"/word \" at the start of the prompt: only that kind."
+  (when (and my/search--kinds
+             (string-match "\\`/\\([^ /]+\\) " (minibuffer-contents-no-properties)))
+    (let ((word (match-string 1 (minibuffer-contents-no-properties)))
+          (end (+ (minibuffer-prompt-end) (match-end 0))))
+      (if-let ((key (my/search--kind-for word my/search--kinds)))
+          (progn (delete-region (minibuffer-prompt-end) end)
+                 (consult-narrow key))
+        (message "No kind called %s (try /files, /buffers, /tabs, /music…)" word)))))
+
+(defun my/search--extension (pattern _index _total)
+  "Orderless: +.el (or +el) keeps only what ends in .el."
+  (when (string-match "\\`\\+\\.?\\([[:alnum:]_.-]+\\)\\'" pattern)
+    ;; consult tags each result with hidden characters at its end
+    (cons 'orderless-regexp
+          (concat "\\." (regexp-quote (match-string 1 pattern))
+                  consult--tofu-regexp "*\\'"))))
+
+(defmacro my/search--with-query-tricks (sources &rest body)
+  "Run BODY (a search over SOURCES) with /kind and +.ext understood."
+  (declare (indent 1))
+  `(let ((my/search--kinds ,sources)
+         (orderless-style-dispatchers
+          (cons #'my/search--extension (bound-and-true-p orderless-style-dispatchers))))
+     (minibuffer-with-setup-hook
+         (lambda () (add-hook 'post-command-hook #'my/search--slash-narrow nil t))
+       ,@body)))
+
 ;;; the command
 ;; ---------------------------------------------------------------------
 
@@ -757,12 +848,13 @@ replaces \"Search everywhere: \"."
                               (current-buffer)))
          (my/search--root (my/search--project-root))
          (default-directory (or my/search--root default-directory)))
-    (consult--multi my/search-sources
-                    :prompt (or prompt "Search everywhere: ")
-                    :keymap my/search-map
-                    :initial-narrow narrow
-                    :require-match t
-                    :sort nil)))
+    (my/search--with-query-tricks my/search-sources
+      (consult--multi my/search-sources
+                      :prompt (or prompt "Search everywhere: ")
+                      :keymap my/search-map
+                      :initial-narrow narrow
+                      :require-match t
+                      :sort nil))))
 
 (defun my/search--popup (fn)
   "Run FN in a wide vertico popup."
@@ -791,13 +883,15 @@ NARROW is a kind's letter to start in."
          (default-directory my/search--root)
          ;; the whole input goes to every group (no "#" prefix to type)
          (consult-async-split-style nil))
-    (consult--multi (my/search--project-sources)
-                    :prompt (format "Search %s: "
-                                    (file-name-nondirectory (directory-file-name my/search--root)))
-                    :keymap my/search-map
-                    :initial-narrow narrow
-                    :require-match t
-                    :sort nil)))
+    (let ((sources (my/search--project-sources)))
+      (my/search--with-query-tricks sources
+        (consult--multi sources
+                        :prompt (format "Search %s: "
+                                        (file-name-nondirectory (directory-file-name my/search--root)))
+                        :keymap my/search-map
+                        :initial-narrow narrow
+                        :require-match t
+                        :sort nil)))))
 
 (defun my/search-project-popup ()
   "`my/search-project' in the vertico popup."

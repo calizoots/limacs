@@ -130,4 +130,46 @@
   (should (equal (mapcar #'car (my/search--flatten '(("A" ignore) ("B" :sub (("C" ignore))) "--")))
                  '("A" "B › C"))))
 
+(ert-deftest search/slash-picks-a-kind-by-name ()
+  (let ((kind (lambda (word) (my/search--kind-for word my/search-sources))))
+    (should (eq (funcall kind "buffers") ?b))
+    (should (eq (funcall kind "buf") ?b))
+    (should (eq (funcall kind "tabs") ?t))
+    ;; both "files" kinds: Project files (f) over Recent files (r)
+    (should (eq (funcall kind "files") ?f))
+    (should (eq (funcall kind "recent") ?r))
+    (should (eq (funcall kind "actions") ?a))
+    ;; Volume, Music, AirPods, Settings...
+    (should (eq (funcall kind "quick") ?q))
+    (should (eq (funcall kind "music") ?m))
+    (should (eq (funcall kind "songs") ?m))
+    (should-not (funcall kind "zebra")))
+  ;; this project's search has its own kinds
+  (should (eq (my/search--kind-for "text" (my/search--project-sources)) ?t)))
+
+(ert-deftest search/actions-leave-out-what-quick-has ()
+  (let* ((quick (my/search--quick-commands))
+         (actions (funcall (plist-get my/search--source-actions :items))))
+    ;; Music › Play / pause, Settings, Problems...
+    (should (memq 'my/music-toggle quick))
+    (should (memq 'my/problems-toggle-panel quick))
+    (should-not (member "my/music-toggle" actions))
+    (should-not (member "my/problems-toggle-panel" actions))
+    ;; everything else is still there
+    (should (member "find-file" actions))))
+
+(ert-deftest search/plus-keeps-one-file-type ()
+  (require 'orderless)
+  (let* ((orderless-style-dispatchers (list #'my/search--extension))
+         (completion-styles '(orderless))
+         ;; consult's hidden source tag on the end of each result
+         (tag (lambda (s) (concat s (char-to-string consult--tofu-char))))
+         (cands (mapcar tag '("lisp/my-search.el" "src/main.rs" "notes.elc" "init.el" "a.el.bak"))))
+    (should (equal (orderless-filter "+.el" cands)
+                   (mapcar tag '("lisp/my-search.el" "init.el"))))
+    (should (equal (orderless-filter "+el" cands) (orderless-filter "+.el" cands)))
+    ;; with other words
+    (should (equal (orderless-filter "+.el search" cands)
+                   (list (funcall tag "lisp/my-search.el"))))))
+
 ;;; test-projects.el ends here
