@@ -305,6 +305,13 @@
       (should (eq (nth 2 entry) 'my-test-menu-cmd)))
     (fmakunbound 'my-test-menu-cmd)))
 
+(ert-deftest ui/left-click-on-the-status-bar-closes-right-click-doesnt ()
+  (require 'modeline)
+  (should (eq (key-binding [mode-line mouse-1]) #'mouse-delete-window))
+  (should (eq (key-binding [mode-line mouse-3]) #'ignore))
+  ;; dragging the status bar still resizes
+  (should (eq (key-binding [mode-line down-mouse-1]) #'mouse-drag-mode-line)))
+
 (ert-deftest ui/colour-mix ()
   (should (equal (my/tab--mix "#ffffff" "#000000" 1.0) "#ffffff"))
   (should (equal (my/tab--mix "#ffffff" "#000000" 0.0) "#000000"))

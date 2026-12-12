@@ -502,6 +502,12 @@ Less important segments disappear first as a window gets narrower."
 
 (setq mode-line-right-align-edge 'window)
 
+;; the empty part of the status bar: a left click closes the window (the
+;; last code window becomes the Welcome page), a right click does nothing.
+;; Emacs had them the other way round.  Dragging still resizes, and the
+;; buttons keep their own clicks.
+(global-set-key [mode-line mouse-1] #'mouse-delete-window)
+(global-set-key [mode-line mouse-3] #'ignore)
 
 (my/modeline-apply-theme)
 (advice-add 'load-theme :after #'my/modeline-apply-theme)
