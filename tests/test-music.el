@@ -128,6 +128,48 @@
               (should (= (length (funcall titles)) 4)))))
       (when (file-exists-p chill) (delete-file chill)))))
 
+(ert-deftest music/searches-add-up-and-nothing-shows-or-goes-in-twice ()
+  ;; /suckerball, + frank, N chill: both artists, minus what Chill has
+  (require 'emms)
+  (let* ((track (lambda (file artist title)
+                  (let ((tr (emms-track 'file file)))
+                    (emms-track-set tr 'info-artist artist)
+                    (emms-track-set tr 'info-title title)
+                    tr)))
+         (both (funcall track "/m/x.mp3" "Suckerball" "Frank's song"))
+         (library (list (funcall track "/m/a.mp3" "Suckerball" "One")
+                        (funcall track "/m/b.mp3" "Frank" "Two")
+                        (funcall track "/m/c.mp3" "Sade" "Three")
+                        both
+                        ;; the same file listed twice in the library
+                        (funcall track "/m/a.mp3" "Suckerball" "One")))
+         (chill (expand-file-name "chill.m3u" (my/music--playlists-dir))))
+    (unwind-protect
+        (cl-letf (((symbol-function 'my/music--library-tracks) (lambda () library)))
+          (with-temp-file chill (insert "/m/b.mp3\n"))
+          (with-temp-buffer
+            (my/music-library-mode)
+            (let ((titles (lambda () (mapcar #'my/music--title (my/music-lib--tracks)))))
+              (my/music-lib-filter "suckerball")
+              (should (equal (funcall titles) '("One" "Frank's song")))
+              ;; + adds; "Frank's song" matches both searches and shows once
+              (my/music-lib-filter-add "frank")
+              (should (equal (funcall titles) '("One" "Two" "Frank's song")))
+              (should (string-search "/suckerball + /frank"
+                                     (my-test-title-text (my/music-lib--header))))
+              (my/music-lib-not-in chill)
+              (should (equal (funcall titles) '("One" "Frank's song")))
+              ;; / starts again from one search
+              (my/music-lib-filter "sade")
+              (should (equal (funcall titles) '("Three")))
+              (my/music-lib-clear)
+              (should-not (my/music-lib--searches))))
+          ;; adding: what's there already, or twice in what's added, goes in once
+          (my/music--add-to-playlist chill (list (car library) (cadr library) (car library)))
+          (should (equal (mapcar #'emms-track-name (my/music--playlist-tracks chill))
+                         '("/m/b.mp3" "/m/a.mp3"))))
+      (when (file-exists-p chill) (delete-file chill)))))
+
 ;;; sessions: what was playing comes back
 ;; ---------------------------------------------------------------------
 ;; real mpv with no sound (--ao=null) on a generated tone in the sandbox
