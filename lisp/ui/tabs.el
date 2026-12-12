@@ -416,6 +416,11 @@ their place against the right edge."
 (defvar my/menu-titles t
   "Non-nil: a right-click menu starts with its name (\"tabs\", \"explorer\"...).")
 
+(defvar my/menu-keys nil
+  "Non-nil: menus show each item's key on the right.
+GTK puts those in a column of their own, so every menu gets wider with
+a gap between the words and the edge.")
+
 (defun my/menu (title items)
   "A popup menu keymap called TITLE from ITEMS, in order.
 Each item is \"--\" (a separator), (LABEL :sub ITEMS) for a submenu,
@@ -426,7 +431,8 @@ TITLE is shown as a greyed first line and one divider, when
   ;; not the keymap's own prompt: GTK draws that with two dividers under
   ;; it, and an empty one still leaves a blank row and both dividers
   (my/menu--build (and my/menu-titles title (not (string-empty-p title))
-                       `((,(downcase title) ignore :enable nil) "--"))
+                       ;; not `ignore': that's bound to keys, which would show
+                       `((,(downcase title) ,(lambda () (interactive)) :enable nil) "--"))
                   items))
 
 (defun my/menu--build (head items)
@@ -441,8 +447,31 @@ TITLE is shown as a greyed first line and one divider, when
           (`(,label :sub ,sub)
            (define-key-after map key (list 'menu-item label (my/menu--build nil sub))))
           (`(,label ,command . ,props)
-           (define-key-after map key `(menu-item ,label ,command ,@props))))))
+           (define-key-after map key `(menu-item ,label ,(my/menu--command command)
+                                                 ,@(my/menu--keys props)))))))
     map))
+
+(defun my/menu--command (command)
+  "COMMAND, in a wrapper when it's a name: Emacs looks up a named
+command's key for the menu, whatever the item says."
+  (if (or my/menu-keys (not (and command (symbolp command))))
+      command
+    (lambda ()
+      (interactive)
+      (setq this-command command)
+      (call-interactively command))))
+
+(defun my/menu--keys (props)
+  "PROPS, without key hints unless `my/menu-keys' is on."
+  (if my/menu-keys
+      props
+    (let ((out '()))
+      (while props
+        (unless (eq (car props) :keys)
+          (setq out (cons (cadr props) (cons (car props) out))))
+        (setq props (cddr props)))
+      ;; :key-sequence nil: Emacs doesn't look up a bound command's key either
+      (append (nreverse out) '(:key-sequence nil)))))
 
 (defmacro my/tab--do (&rest body)
   `(lambda () (interactive) ,@body))

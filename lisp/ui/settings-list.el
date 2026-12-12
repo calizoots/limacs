@@ -162,6 +162,11 @@
   :doc "Right-click menus start with their name (\"tabs\", \"explorer\") above a divider."
   :var 'my/menu-titles)
 
+(my/defsetting 'menu-keys
+  :section "Appearance" :title "Keys in menus" :type 'toggle :default nil
+  :doc "Show each menu item's key on the right.  Makes menus wider, with a gap before the edge."
+  :var 'my/menu-keys)
+
 (my/defsetting 'terminal-replaces-claude
   :section "Appearance" :title "Terminal takes Claude's place" :type 'toggle
   :doc "Opening the terminal closes Claude Code on the right.  Open Claude again and both stay, until you close one."
