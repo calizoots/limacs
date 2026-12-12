@@ -27,6 +27,24 @@
       (set-window-parameter tree 'my-activity-git nil)
       (kill-buffer "code.rs"))))
 
+(ert-deftest ui/c-o-leaves-the-welcome-page-for-where-you-were-and-c-i-comes-back ()
+  (let ((file (make-temp-file "jump" nil ".txt" "one\ntwo\nthree\n"))
+        (evil--jumps-window-jumps (make-hash-table)))
+    (unwind-protect
+        (save-window-excursion
+          (delete-other-windows)
+          (find-file file)
+          (goto-char 5)
+          (my/splash-show)
+          (should (equal (buffer-name (window-buffer)) my/splash-buffer))
+          (evil-jump-backward)
+          (should (equal (buffer-file-name (window-buffer)) file))
+          (should (= (window-point) 5))
+          (evil-jump-forward)
+          (should (equal (buffer-name (window-buffer)) my/splash-buffer)))
+      (when-let ((b (find-buffer-visiting file))) (kill-buffer b))
+      (delete-file file))))
+
 (ert-deftest ui/claude-is-a-panel-with-a-title-bar ()
   ;; a Claude Code terminal gets the panel title, ⤢ and ✕, and no mode line
   (save-window-excursion

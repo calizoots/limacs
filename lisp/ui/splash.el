@@ -92,12 +92,17 @@
     ("nf-cod-terminal" "Terminal" "t" "" my/activity-terminal)
     ("nf-cod-history" "Load a session…" "l" "SPC q l" my/session-pick-popup)))
 
+(defun my/splash--set-jump ()
+  "Remember where you are for evil's C-o / C-i."
+  (when (fboundp 'evil-set-jump) (evil-set-jump)))
+
 (defun my/splash-key (key)
   "Do the Start action on KEY."
   (if-let ((item (seq-find (lambda (item) (equal (nth 2 item) key)) (my/splash--start-items))))
       (let ((command (nth 4 item)))
         (if (and (symbolp command) (not (fboundp command)))
             (user-error "%s isn't loaded" command)
+          (my/splash--set-jump)
           (call-interactively command)))
     (user-error "Nothing on %s" key)))
 
@@ -249,6 +254,7 @@
   "Do the line at point."
   (interactive)
   (when-let ((action (my/splash--action-here)))
+    (my/splash--set-jump)
     (call-interactively action)))
 
 (defun my/splash-click (event)
@@ -299,6 +305,9 @@
   (interactive)
   (let ((window (or window (selected-window)))
         (buffer (my/splash-buffer)))
+    ;; C-o from the Welcome page goes back to what was here
+    (unless (eq (window-buffer window) buffer)
+      (with-selected-window window (my/splash--set-jump)))
     (set-window-dedicated-p window nil)
     (set-window-buffer window buffer)
     (with-selected-window window
@@ -355,8 +364,16 @@ signals an error, so :q goes on to close the tab, as on a lone window."
 ;;; keys
 ;; ---------------------------------------------------------------------
 
+(defvar evil--jumps-buffer-targets)
+
 (with-eval-after-load 'evil
   (evil-set-initial-state 'my/splash-mode 'normal)
+  ;; evil's jump list only keeps files and *scratch*: without the Welcome
+  ;; page in it, C-o there skipped the last place you were, and C-i never
+  ;; came back to it
+  (unless (string-match-p evil--jumps-buffer-targets my/splash-buffer)
+    (setq evil--jumps-buffer-targets
+          (concat "\\(?:" evil--jumps-buffer-targets "\\)\\|" (regexp-quote my/splash-buffer))))
   (evil-define-key 'normal my/splash-mode-map
     (kbd "RET") #'my/splash-open
     (kbd "<return>") #'my/splash-open
