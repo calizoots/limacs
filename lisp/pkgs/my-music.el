@@ -1528,6 +1528,9 @@ into the file, see `my/music-lyrics-store')."
   ;; shown in a window again (a frame, a layout put back)
   (add-hook 'window-buffer-change-functions #'my/music-lyrics--wake nil t))
 
+(defvar my/music-lyrics-keys "RET jump there  P pop out  t keep on top  e edit  r look again  + − size"
+  "The keys shown in the lyrics panel's title bar.")
+
 (defvar my/music-lyrics-popped nil
   "Non-nil when lyrics live in their own frame rather than the side panel.")
 

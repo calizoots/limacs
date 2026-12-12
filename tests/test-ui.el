@@ -163,6 +163,35 @@
                                 header)))))
       (kill-buffer buffer))))
 
+(ert-deftest ui/lyrics-are-a-panel-with-a-pop-out-button ()
+  (require 'my-music)
+  (let ((buffer (get-buffer-create my/music-lyrics-buffer))
+        (hidden nil))
+    (unwind-protect
+        (save-window-excursion
+          (my-test-plain-windows)
+          (with-current-buffer buffer (my/music-lyrics-mode))
+          (let ((window (display-buffer-in-side-window buffer '((side . right)))))
+            (should (eq (my/panel-kind window) 'lyrics))
+            (should (my/panel--draggable-p window))
+            (my/panel-decorate)
+            (let* ((header (window-parameter window 'header-line-format))
+                   (helps (delq nil (mapcan (lambda (part)
+                                              (and (stringp part)
+                                                   (mapcar (lambda (i) (get-text-property i 'help-echo part))
+                                                           (number-sequence 0 (1- (length part))))))
+                                            header))))
+              (should (seq-find (lambda (part) (and (stringp part) (string-match-p "LYRICS" part))) header))
+              (should (seq-find (lambda (part) (and (stringp part) (string-match-p "P pop out" part))) header))
+              (should (member "Pop out into a window of its own  (P)" helps))
+              ;; its own pop-out, not the shared "own window" / "own tab" ones
+              (should-not (member "Move to its own tab  (SPC t m)" helps)))
+            ;; ✕ closes them the lyrics' own way
+            (cl-letf (((symbol-function 'my/music-lyrics--hide) (lambda () (setq hidden t))))
+              (my/panel-close window))
+            (should hidden)))
+      (kill-buffer buffer))))
+
 (ert-deftest ui/borders-are-wide-to-grab-but-drawn-1px ()
   (let ((saved my/divider-grab))
     (unwind-protect

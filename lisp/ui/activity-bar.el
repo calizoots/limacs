@@ -42,6 +42,9 @@
 (declare-function claude-code-ide--display-buffer-in-side-window "claude-code-ide")
 (declare-function my/airpods-page "my-airpods")
 (declare-function my/airpods-page-refresh "my-airpods")
+(declare-function my/music-lyrics--frame "my-music")
+(declare-function my/music-lyrics--hide "my-music")
+(declare-function my/music-lyrics-pop-toggle "my-music")
 
 (defvar neo-window-width)
 (defvar neo-display-action)
@@ -469,13 +472,14 @@ Opening Claude again keeps the terminal: then both stay, until one closes.")
             ((window-parameter window 'my-problems-panel) 'problems)
             ((my/claude-buffer-p buffer) 'claude)
             ((derived-mode-p 'my/airpods-page-mode) 'airpods)
+            ((derived-mode-p 'my/music-lyrics-mode) 'lyrics)
             ((derived-mode-p 'flycheck-error-list-mode) 'problems)))))
 
 (defun my/panel--title (kind)
   (pcase kind
     ('explorer "EXPLORER") ('git "SOURCE CONTROL") ('terminal "TERMINAL")
     ('run "RUN") ('containers "CONTAINERS") ('problems "PROBLEMS") ('claude "CLAUDE CODE")
-    ('airpods "AIRPODS")))
+    ('airpods "AIRPODS") ('lyrics "LYRICS")))
 
 (defun my/panel--hints (buffer)
   "BUFFER's own key hints (its header line, minus its title), if it has some."
@@ -507,6 +511,7 @@ Opening Claude again keeps the terminal: then both stay, until one closes.")
   (let ((hints (pcase kind
                  ((or 'terminal 'claude) nil)
                  ('airpods (bound-and-true-p my/airpods-page-keys))
+                 ('lyrics (bound-and-true-p my/music-lyrics-keys))
                  (_ (my/panel--hints (window-buffer window))))))
     `(,(my/panel--grip " ") ,(my/panel--grip (propertize (my/panel--title kind) 'face 'my/panel-title))
       ,(my/panel--grip
@@ -520,7 +525,8 @@ Opening Claude again keeps the terminal: then both stay, until one closes.")
           ""))
       ,@(my/panel--right
          (concat (my/panel--extra-buttons kind)
-                 (unless (eq kind 'explorer)
+                 ;; the lyrics pop out into a frame of their own (their button)
+                 (unless (memq kind '(explorer lyrics))
                    (concat
                     (my/panel--button (my/panel--icon "nf-cod-multiple_windows" "⧉")
                                       "Move to a window of its own  (SPC t M)" #'my/panel-to-frame)
@@ -547,6 +553,13 @@ refresh, ⋯; Problems: its counts, which filter)."
                ""))
     ('airpods (my/panel--button (my/panel--icon "nf-cod-refresh" "↻") "Refresh  (g)"
                                 (lambda (window) (with-selected-window window (my/airpods-page-refresh)))))
+    ('lyrics (if (and (fboundp 'my/music-lyrics--frame) (my/music-lyrics--frame))
+                 (my/panel--button (my/panel--icon "nf-cod-layout_sidebar_right" "⤡")
+                                   "Dock beside the music  (P)"
+                                   (lambda (_window) (my/music-lyrics-pop-toggle)))
+               (my/panel--button (my/panel--icon "nf-cod-multiple_windows" "⧉")
+                                 "Pop out into a window of its own  (P)"
+                                 (lambda (_window) (my/music-lyrics-pop-toggle)))))
     (_ "")))
 
 (defun my/panel--right (buttons)
@@ -567,8 +580,9 @@ refresh, ⋯; Problems: its counts, which filter)."
                           "Dock back into the tab it came from  (SPC t m)" #'my/panel-back)))))
 
 (defun my/panel--frame-p (frame)
-  "Whether FRAME is a panel's own frame."
-  (frame-parameter frame 'my/panel-frame))
+  "Whether FRAME is a panel's own frame (the popped-out lyrics' too)."
+  (or (frame-parameter frame 'my/panel-frame)
+      (frame-parameter frame 'my/music-lyrics)))
 
 (defun my/panel--moved-p (window)
   "Whether WINDOW shows a panel moved to a tab or a frame of its own."
@@ -599,9 +613,11 @@ refresh, ⋯; Problems: its counts, which filter)."
 (defun my/panel-close (&optional window)
   (interactive)
   (let ((window (or window (selected-window))))
-    (if (eq (my/panel-kind window) 'explorer)
-        (my/activity-explorer)
-      (delete-window window))
+    (pcase (my/panel-kind window)
+      ('explorer (my/activity-explorer))
+      ;; wherever they are, and the music page's button follows
+      ('lyrics (my/music-lyrics--hide))
+      (_ (delete-window window)))
     (my/activity-render)))
 
 ;;; the title bar as a handle: drag it, double-click it, right-click it

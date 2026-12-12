@@ -35,6 +35,7 @@
 (declare-function my/panel-kind "activity-bar")
 (declare-function my/panel--show "activity-bar")
 (declare-function my/panel-decorate "activity-bar")
+(declare-function my/panel--frame-p "activity-bar")
 (declare-function my/panel-reset-size "activity-bar")
 (declare-function my/panel--usual-width "activity-bar")
 (declare-function my/panel--usual-height "activity-bar")
@@ -354,7 +355,9 @@ would take for TARGET, or nil."
 
 (defun my/panel--draggable-p (window)
   (and (window-live-p window)
-       (memq (my/panel-kind window) '(terminal run containers problems claude airpods))))
+       ;; not in a frame of its own (the popped-out lyrics): nowhere to drop
+       (not (my/panel--frame-p (window-frame window)))
+       (memq (my/panel-kind window) '(terminal run containers problems claude airpods lyrics))))
 
 (defun my/panel-drop (window target)
   "Move the panel in WINDOW to TARGET (see `my/panel--drop-target')."
