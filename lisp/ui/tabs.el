@@ -413,20 +413,33 @@ their place against the right edge."
 ;; or the empty part of the bar to open things.  Actions on another tab
 ;; switch to it first, so they behave exactly like their keys there.
 
+(defvar my/menu-titles t
+  "Non-nil: a right-click menu starts with its name (\"tabs\", \"explorer\"...).")
+
 (defun my/menu (title items)
   "A popup menu keymap called TITLE from ITEMS, in order.
 Each item is \"--\" (a separator), (LABEL :sub ITEMS) for a submenu,
 \(LABEL COMMAND . PROPS) where PROPS go to `menu-item' (:enable FORM,
-:button ...), or nil, which is skipped."
-  (let ((map (make-sparse-keymap title))
+:button ...), or nil, which is skipped.
+TITLE is shown as a greyed first line and one divider, when
+`my/menu-titles' is on and TITLE isn't \"\"."
+  ;; not the keymap's own prompt: GTK draws that with two dividers under
+  ;; it, and an empty one still leaves a blank row and both dividers
+  (my/menu--build (and my/menu-titles title (not (string-empty-p title))
+                       `((,(downcase title) ignore :enable nil) "--"))
+                  items))
+
+(defun my/menu--build (head items)
+  "The keymap for HEAD then ITEMS (see `my/menu'); submenus get no title."
+  (let ((map (make-sparse-keymap))
         (n 0))
-    (dolist (item items)
+    (dolist (item (append head items))
       (let ((key (vector (intern (format "item-%d" (cl-incf n))))))
         (pcase item
           ('nil nil)
           ((pred stringp) (define-key-after map key (list 'menu-item item)))
           (`(,label :sub ,sub)
-           (define-key-after map key (list 'menu-item label (my/menu label sub))))
+           (define-key-after map key (list 'menu-item label (my/menu--build nil sub))))
           (`(,label ,command . ,props)
            (define-key-after map key `(menu-item ,label ,command ,@props))))))
     map))

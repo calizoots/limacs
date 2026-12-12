@@ -245,10 +245,28 @@
       (mapc #'kill-buffer made))))
 
 (ert-deftest ui/menu-builds-items-separators-and-submenus ()
-  (let* ((map (my/menu "T" '(("One" ignore) "--" nil ("Sub" :sub (("Two" ignore))))))
+  (let* ((my/menu-titles nil)
+         (map (my/menu "T" '(("One" ignore) "--" nil ("Sub" :sub (("Two" ignore))))))
          (items (cdr map)))
-    ;; title, then three entries (nil skipped)
+    ;; three entries (nil skipped)
     (should (= (length (seq-filter #'consp items)) 3))))
+
+(ert-deftest ui/menu-title-is-a-lowercase-first-line-and-one-divider ()
+  (cl-flet ((labels (map) (mapcar (lambda (entry) (nth 2 entry)) (seq-filter #'consp (cdr map)))))
+    (let ((my/menu-titles t))
+      ;; never the keymap's prompt: GTK draws two dividers under that
+      (should-not (keymap-prompt (my/menu "Activity bar" '(("One" ignore)))))
+      (should (equal (labels (my/menu "Activity bar" '(("One" ignore))))
+                     '("activity bar" "--" "One")))
+      ;; the name can't be clicked
+      (should (equal (plist-get (nthcdr 4 (cadr (my/menu "Tabs" '(("One" ignore))))) :enable) nil))
+      (should (memq :enable (nthcdr 4 (cadr (my/menu "Tabs" '(("One" ignore)))))))
+      ;; no name: nothing above the first item
+      (should (equal (labels (my/menu "" '(("One" ignore)))) '("One")))
+      ;; submenus have no name line
+      (should (equal (labels (nth 3 (cadr (my/menu "" '(("Sub" :sub (("Two" ignore)))))))) '("Two"))))
+    (let ((my/menu-titles nil))
+      (should (equal (labels (my/menu "Tabs" '(("One" ignore)))) '("One"))))))
 
 (ert-deftest ui/colour-mix ()
   (should (equal (my/tab--mix "#ffffff" "#000000" 1.0) "#ffffff"))

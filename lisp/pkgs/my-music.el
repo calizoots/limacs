@@ -1093,6 +1093,7 @@ file is named and tagged with those instead of the uploader's."
 ;; ---------------------------------------------------------------------
 
 (declare-function my/panel--button "activity-bar")
+(declare-function my/menu "tabs")
 (declare-function my/panel--icon "activity-bar")
 (declare-function my/panel--right "activity-bar")
 
@@ -3019,7 +3020,14 @@ note: tracks are lists themselves, so playlist rows are tagged with :row."
   "A popup menu keymap called TITLE from ITEMS, in order.
 Each item is \"--\" (a separator), (LABEL :sub ITEMS) for a submenu,
 \(LABEL COMMAND . PROPS) where PROPS go to `menu-item' (:enable FORM,
-:button ...), or nil, which is skipped."
+:button ...), or nil, which is skipped.
+The config's own `my/menu' when it's there, so titles look the same."
+  (if (fboundp 'my/menu)
+      (my/menu title items)
+    (my/music--menu-plain title items)))
+
+(defun my/music--menu-plain (title items)
+  "`my/music--menu' without the rest of the config."
   (let ((map (make-sparse-keymap title))
         (n 0))
     (dolist (item items)
@@ -3028,7 +3036,7 @@ Each item is \"--\" (a separator), (LABEL :sub ITEMS) for a submenu,
           ('nil nil)
           ((pred stringp) (define-key-after map key (list 'menu-item item)))
           (`(,label :sub ,sub)
-           (define-key-after map key (list 'menu-item label (my/music--menu label sub))))
+           (define-key-after map key (list 'menu-item label (my/music--menu-plain label sub))))
           (`(,label ,command . ,props)
            (define-key-after map key `(menu-item ,label ,command ,@props))))))
     map))
