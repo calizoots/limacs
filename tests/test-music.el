@@ -170,6 +170,49 @@
                          '("/m/b.mp3" "/m/a.mp3"))))
       (when (file-exists-p chill) (delete-file chill)))))
 
+(ert-deftest music/searching-suggests-loosely-and-escape-puts-the-list-back ()
+  (require 'emms)
+  (let* ((track (lambda (file artist title album)
+                  (let ((tr (emms-track 'file file)))
+                    (emms-track-set tr 'info-artist artist)
+                    (emms-track-set tr 'info-title title)
+                    (emms-track-set tr 'info-album album)
+                    tr)))
+         (library (list (funcall track "/m/a.mp3" "Frank Ocean" "Ivy" "Blonde")
+                        (funcall track "/m/b.mp3" "Frank Ocean" "Nikes" "Blonde")
+                        (funcall track "/m/c.mp3" "Sade" "Cherish the Day" "Love Deluxe"))))
+    (cl-letf (((symbol-function 'my/music--library-tracks) (lambda () library)))
+      (with-temp-buffer
+        (my/music-library-mode)
+        ;; artists (with how many songs), then albums, then songs
+        (let ((items (my/music-lib--suggestions)))
+          (should (equal (car items) '("Frank Ocean" "Artists" "2 songs")))
+          (should (equal (assoc "Blonde" items) '("Blonde" "Albums" "Frank Ocean")))
+          (should (equal (assoc "Ivy" items) '("Ivy" "Songs" "Frank Ocean")))
+          (should (= (length items) 7)))
+        ;; spelled loosely, it still finds Frank; Escape leaves / as it was
+        (my/music-lib-filter "sade")
+        (cl-letf (((symbol-function 'completing-read)
+                   (lambda (_prompt table &rest _)
+                     (should (member "Frank Ocean" (completion-all-completions "frnk" table nil 4)))
+                     (should (equal (funcall (alist-get 'group-function
+                                                        (cdr (funcall table "" nil 'metadata)))
+                                             "Blonde" nil)
+                                    "Albums"))
+                     ;; as if the preview had narrowed the list
+                     (setq my/music-lib--filter "frank")
+                     (signal 'quit nil))))
+          (should (eq (condition-case nil
+                          (progn (call-interactively #'my/music-lib-filter-add) 'picked)
+                        (quit 'escaped))
+                      'escaped)))
+        (should (equal (my/music-lib--searches) '("sade")))
+        (should (equal (mapcar #'my/music--title (my/music-lib--tracks)) '("Cherish the Day")))
+        ;; picked: + keeps / and adds it
+        (cl-letf (((symbol-function 'completing-read) (lambda (&rest _) "Frank Ocean")))
+          (call-interactively #'my/music-lib-filter-add))
+        (should (equal (my/music-lib--searches) '("sade" "Frank Ocean")))))))
+
 ;;; sessions: what was playing comes back
 ;; ---------------------------------------------------------------------
 ;; real mpv with no sound (--ao=null) on a generated tone in the sandbox

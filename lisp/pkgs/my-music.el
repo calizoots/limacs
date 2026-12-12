@@ -2502,11 +2502,108 @@ note: tracks are lists themselves, so playlist rows are tagged with :row."
     (puthash (my/music-lib--track-of (car entry)) t my/music-lib--marks))
   (my/music-lib--refresh))
 
+;; / and + suggest artists, albums and songs (loosely: "frnk" finds Frank),
+;; and the list behind narrows as you type
+
+(declare-function vertico--candidate "vertico")
+(defvar vertico--input)
+
+(defun my/music-lib--suggestions ()
+  "Search suggestions: (TEXT KIND DETAIL), artists then albums then songs."
+  (let ((tracks (my/music-lib--once (if my/music-lib--playlist
+                                        (my/music--playlist-tracks my/music-lib--playlist)
+                                      (my/music--library-tracks))))
+        (artists (make-hash-table :test #'equal))
+        (albums (make-hash-table :test #'equal))
+        (songs '()))
+    (dolist (track tracks)
+      (let ((artist (my/music--artist track))
+            (album (emms-track-get track 'info-album)))
+        (cl-incf (gethash artist artists 0))
+        (when (and album (not (string-empty-p album)) (not (gethash album albums)))
+          (puthash album artist albums))
+        (push (list (my/music--title track) "Songs" artist) songs)))
+    (let ((seen (make-hash-table :test #'equal))
+          (out '()))
+      ;; one suggestion per text: an artist beats an album or song of that name
+      (dolist (item (append
+                     (mapcar (lambda (a) (list a "Artists" (my/music--plural (gethash a artists) "song")))
+                             (sort (hash-table-keys artists) #'string-collate-lessp))
+                     (mapcar (lambda (a) (list a "Albums" (gethash a albums)))
+                             (sort (hash-table-keys albums) #'string-collate-lessp))
+                     (sort songs (lambda (a b) (string-collate-lessp (car a) (car b))))))
+        (unless (gethash (car item) seen)
+          (puthash (car item) t seen)
+          (push item out)))
+      (nreverse out))))
+
+(defun my/music-lib--set-searches (adding text old-filter old-more)
+  "The searches with TEXT as / (or, ADDING, as one more + beside the old ones)."
+  (let ((text (and text (not (string-empty-p (string-trim text))) (string-trim text))))
+    (cond ((not adding) (setq my/music-lib--filter text my/music-lib--more nil))
+          ((null old-filter) (setq my/music-lib--filter text my/music-lib--more nil))
+          (t (setq my/music-lib--filter old-filter
+                   my/music-lib--more (if text (append old-more (list text)) old-more))))))
+
+(defun my/music-lib--read-search (prompt adding &optional initial)
+  "Read a search with suggestions, the view narrowing as you type.
+ADDING: it goes beside the searches already there (+), else replaces them (/)."
+  (let* ((view (current-buffer))
+         (old-filter my/music-lib--filter)
+         (old-more my/music-lib--more)
+         (items (my/music-lib--suggestions))
+         (table (lambda (string pred action)
+                  (if (eq action 'metadata)
+                      `(metadata
+                        (category . my-music-search)
+                        (display-sort-function . identity)
+                        (cycle-sort-function . identity)
+                        (group-function
+                         . ,(lambda (cand transform)
+                              (if transform cand (nth 1 (assoc cand items)))))
+                        (annotation-function
+                         . ,(lambda (cand)
+                              (when-let ((detail (nth 2 (assoc cand items))))
+                                (concat "  " (propertize detail 'face 'shadow))))))
+                    (complete-with-action action items string pred))))
+         (timer nil)
+         (preview (lambda ()
+                    (when (minibufferp)
+                      ;; what RET would give: the highlighted suggestion, else the words
+                      (let ((text (substring-no-properties
+                                   (or (and (fboundp 'vertico--candidate)
+                                            (bound-and-true-p vertico--input)
+                                            (ignore-errors (vertico--candidate)))
+                                       (minibuffer-contents-no-properties)))))
+                        (when (timerp timer) (cancel-timer timer))
+                        (setq timer
+                              (run-at-time
+                               0.15 nil
+                               (lambda ()
+                                 (when (buffer-live-p view)
+                                   (with-current-buffer view
+                                     (my/music-lib--set-searches adding text old-filter old-more)
+                                     (my/music-lib--refresh)))))))))))
+    (unwind-protect
+        (minibuffer-with-setup-hook
+            (lambda () (add-hook 'post-command-hook preview nil t))
+          ;; loose matching: words in any order, or letters in order ("frnk")
+          (let ((completion-styles '(orderless flex basic))
+                (completion-ignore-case t))
+            (completing-read prompt table nil nil initial)))
+      (when (timerp timer) (cancel-timer timer))
+      ;; put things back; the command sets what was picked
+      (when (buffer-live-p view)
+        (with-current-buffer view
+          (setq my/music-lib--filter old-filter my/music-lib--more old-more)
+          (my/music-lib--refresh))))))
+
 (defun my/music-lib-filter (words)
   "Only show tracks matching all of WORDS (empty clears the filter).
 This replaces every search; + adds one instead."
-  (interactive (list (read-string "Filter (artist, title, album): "
-                                  (unless my/music-lib--more my/music-lib--filter))))
+  (interactive (list (my/music-lib--read-search
+                      "Filter (artist, album, song): " nil
+                      (unless my/music-lib--more my/music-lib--filter))))
   (setq my/music-lib--filter (unless (string-empty-p (string-trim words)) (string-trim words))
         my/music-lib--more nil)
   (my/music-lib--refresh)
@@ -2514,7 +2611,7 @@ This replaces every search; + adds one instead."
 
 (defun my/music-lib-filter-add (words)
   "Also show tracks matching all of WORDS, beside the searches already there."
-  (interactive (list (read-string "Also show (artist, title, album): ")))
+  (interactive (list (my/music-lib--read-search "Also show (artist, album, song): " t)))
   (let ((words (string-trim words)))
     (unless (or (string-empty-p words) (member words (my/music-lib--searches)))
       (if my/music-lib--filter
@@ -3276,8 +3373,8 @@ The config's own `my/menu' when it's there, so titles look the same."
         ("Play everything shown" my/music-lib-play-all)
         ("Shuffle everything shown" my/music-lib-shuffle-all)
         "--"
-        ("Filter…" my/music-lib-filter)
-        ,(when (my/music-lib--searches) '("Also show…" my/music-lib-filter-add))
+        ("Filter…" ,(my/music--vertico #'my/music-lib-filter))
+        ,(when (my/music-lib--searches) `("Also show…" ,(my/music--vertico #'my/music-lib-filter-add)))
         ("Only one artist…" ,(my/music--vertico #'my/music-lib-artist))
         ("Not in a playlist…" ,(my/music--vertico #'my/music-lib-not-in))
         ,(when (or (my/music-lib--searches) my/music-lib--artist my/music-lib--not-in)
@@ -3528,8 +3625,8 @@ The config's own `my/menu' when it's there, so titles look the same."
     "U" #'my/music-lib-unmark-all
     "M" #'my/music-lib-mark-all
     "s" #'my/music-lib-add-to-playlist
-    "/" #'my/music-lib-filter
-    "+" #'my/music-lib-filter-add
+    "/" (my/music--vertico #'my/music-lib-filter)
+    "+" (my/music--vertico #'my/music-lib-filter-add)
     "A" (my/music--vertico #'my/music-lib-artist)
     "N" (my/music--vertico #'my/music-lib-not-in)
     "C" #'my/music-lib-clear
