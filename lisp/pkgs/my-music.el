@@ -62,6 +62,7 @@
 ;; ---------------------------------------------------------------------
 ;;   RET  play (in a playlist: play it from here)   a  add to the queue
 ;;   /    filter by words        A    one artist     C  clear filters
+;;   N    hide what's already in a playlist (with / or A: what it's missing)
 ;;   m u  mark / unmark          M U  mark / unmark everything shown
 ;;   s    add marked (or this) to a playlist, new or existing
 ;;   p P  play / shuffle-play everything shown (or marked)
@@ -2245,6 +2246,8 @@ Links are downloaded, and other formats (webp, gif, …) converted to jpeg."
   "Words every shown track must match.")
 (defvar-local my/music-lib--artist nil
   "Only show this artist, when set.")
+(defvar-local my/music-lib--not-in nil
+  "Playlist file whose tracks are hidden, when set: what's left is what it lacks.")
 (defvar-local my/music-lib--marks nil
   "Marked tracks (a hash table keyed on the track object).")
 
@@ -2269,21 +2272,31 @@ Links are downloaded, and other formats (webp, gif, …) converted to jpeg."
   (or (emms-track-get track 'info-artist) "Unknown artist"))
 
 (defun my/music-lib--tracks ()
-  "Tracks this view shows, after the artist and word filters."
+  "Tracks this view shows, after the artist, word and playlist filters."
   (let ((tracks (if my/music-lib--playlist
                     (my/music--playlist-tracks my/music-lib--playlist)
                   (my/music--library-tracks)))
         (words (and my/music-lib--filter
-                    (split-string (downcase my/music-lib--filter) nil t))))
+                    (split-string (downcase my/music-lib--filter) nil t)))
+        (hidden (my/music-lib--names-in my/music-lib--not-in)))
     (seq-filter
      (lambda (track)
        (and (or (null my/music-lib--artist)
                 (equal (my/music--artist track) my/music-lib--artist))
+            (not (and hidden (gethash (emms-track-name track) hidden)))
             (let ((text (downcase (concat (my/music--artist track) " "
                                           (my/music--title track) " "
                                           (or (emms-track-get track 'info-album) "")))))
               (seq-every-p (lambda (word) (string-search word text)) words))))
      tracks)))
+
+(defun my/music-lib--names-in (playlist)
+  "The track files in PLAYLIST as a set, or nil without one (or once it's gone)."
+  (when (and playlist (file-exists-p playlist))
+    (let ((names (make-hash-table :test #'equal)))
+      (dolist (track (my/music--playlist-tracks playlist))
+        (puthash (emms-track-name track) t names))
+      names)))
 
 (defun my/music-lib--entries ()
   (let ((n 0))
@@ -2315,6 +2328,9 @@ note: tracks are lists themselves, so playlist rows are tagged with :row."
          (state (concat (format "%d tracks" (length tabulated-list-entries))
                         (if my/music-lib--artist (concat " · artist: " my/music-lib--artist) "")
                         (if my/music-lib--filter (concat " · /" my/music-lib--filter) "")
+                        (if my/music-lib--not-in
+                            (concat " · not in " (file-name-base my/music-lib--not-in))
+                          "")
                         (if (> marked 0) (format " · %d marked" marked) ""))))
     (my/music--title-bar
      (if my/music-lib--playlist
@@ -2323,7 +2339,7 @@ note: tracks are lists themselves, so playlist rows are tagged with :row."
      (concat state "    "
              (if my/music-lib--playlist
                  "RET play  a queue  m mark  s add to playlist  d remove  J K move  / filter  q back"
-               "RET play  a queue  m mark  s add to playlist  / filter  A artist  p play all  q back"))
+               "RET play  a queue  m mark  s add to playlist  / filter  A artist  N not in  p play all  q back"))
      '(("nf-cod-search" "/" "Filter  (/)" my/music-lib-filter)
        ("nf-cod-arrow_left" "←" "Back to the music page  (q)" my/music-back-to-page)))))
 
@@ -2479,16 +2495,33 @@ note: tracks are lists themselves, so playlist rows are tagged with :row."
   (my/music-lib--refresh)
   (goto-char (point-min)))
 
+(defun my/music-lib-not-in (playlist)
+  "Hide the tracks already in PLAYLIST, on top of the other filters.
+What's left is what PLAYLIST is missing; pick nothing to show them again."
+  (interactive
+   (let ((names (mapcar #'file-name-base (my/music--playlists))))
+     (unless names (user-error "No playlists yet"))
+     (let ((name (completing-read "Hide what's already in playlist (empty: show all): "
+                                  names nil t)))
+       (list (unless (string-empty-p name)
+               (expand-file-name (concat name ".m3u") (my/music--playlists-dir)))))))
+  (setq my/music-lib--not-in playlist)
+  (my/music-lib--refresh)
+  (goto-char (point-min)))
+
 (defun my/music-lib-clear ()
-  "Drop the artist and word filters."
+  "Drop the artist, word and playlist filters."
   (interactive)
-  (setq my/music-lib--artist nil my/music-lib--filter nil)
+  (setq my/music-lib--artist nil my/music-lib--filter nil my/music-lib--not-in nil)
   (my/music-lib--refresh))
 
-(defun my/music--read-playlist (prompt)
-  "Pick an existing playlist or type a new name; return its file."
+(defun my/music--read-playlist (prompt &optional first)
+  "Pick an existing playlist or type a new name; return its file.
+FIRST, a playlist file, is offered first."
   (let* ((existing (mapcar #'file-name-base (my/music--playlists)))
-         (name (string-trim (completing-read prompt existing))))
+         (first (and first (file-name-base first)))
+         (existing (if (member first existing) (cons first (delete first existing)) existing))
+         (name (string-trim (completing-read prompt existing nil nil nil nil first))))
     (when (string-empty-p name) (user-error "A playlist needs a name"))
     (expand-file-name (concat name ".m3u") (my/music--playlists-dir))))
 
@@ -2511,8 +2544,10 @@ note: tracks are lists themselves, so playlist rows are tagged with :row."
   (interactive)
   (let ((tracks (my/music-lib--targets)))
     (my/music--add-to-playlist
+     ;; filtering by what a playlist lacks: that's the one you're filling
      (my/music--read-playlist (format "Add %d track%s to playlist: "
-                                      (length tracks) (if (cdr tracks) "s" "")))
+                                      (length tracks) (if (cdr tracks) "s" ""))
+                              my/music-lib--not-in)
      tracks)))
 
 (defun my/music-lib--edit-playlist (fn)
@@ -3198,7 +3233,8 @@ The config's own `my/menu' when it's there, so titles look the same."
         "--"
         ("Filter…" my/music-lib-filter)
         ("Only one artist…" ,(my/music--vertico #'my/music-lib-artist))
-        ,(when (or my/music-lib--filter my/music-lib--artist)
+        ("Not in a playlist…" ,(my/music--vertico #'my/music-lib-not-in))
+        ,(when (or my/music-lib--filter my/music-lib--artist my/music-lib--not-in)
            '("Show everything" my/music-lib-clear)))
       (when track (my/music--track-items track))
       '("--" ("Back to the music page" my/music-back-to-page))))))
@@ -3448,6 +3484,7 @@ The config's own `my/menu' when it's there, so titles look the same."
     "s" #'my/music-lib-add-to-playlist
     "/" #'my/music-lib-filter
     "A" (my/music--vertico #'my/music-lib-artist)
+    "N" (my/music--vertico #'my/music-lib-not-in)
     "C" #'my/music-lib-clear
     "d" #'my/music-lib-remove
     "J" #'my/music-lib-move-down

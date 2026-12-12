@@ -90,6 +90,44 @@
         (should (string-match-p "LIBRARY" text))
         (should (string-match-p "3 tracks.*RET play  a queue" text))))))
 
+(ert-deftest music/what-a-playlist-is-missing-stacks-with-the-other-filters ()
+  ;; / frank, then N chill: Frank's songs that Chill doesn't have yet
+  (require 'emms)
+  (let* ((track (lambda (file artist title)
+                  (let ((tr (emms-track 'file file)))
+                    (emms-track-set tr 'info-artist artist)
+                    (emms-track-set tr 'info-title title)
+                    tr)))
+         (library (list (funcall track "/m/a.mp3" "Frank" "Ivy")
+                        (funcall track "/m/b.mp3" "Frank" "Nikes")
+                        (funcall track "/m/c.mp3" "Frank" "Pink")
+                        (funcall track "/m/d.mp3" "Sade" "Ivy league")))
+         (chill (expand-file-name "chill.m3u" (my/music--playlists-dir))))
+    (unwind-protect
+        (cl-letf (((symbol-function 'my/music--library-tracks) (lambda () library)))
+          (with-temp-file chill (insert "/m/a.mp3\n/m/d.mp3\n"))
+          (with-temp-buffer
+            (my/music-library-mode)
+            (let ((titles (lambda () (mapcar #'my/music--title (my/music-lib--tracks)))))
+              (my/music-lib-filter "frank")
+              (should (equal (funcall titles) '("Ivy" "Nikes" "Pink")))
+              (my/music-lib-not-in chill)
+              (should (equal (funcall titles) '("Nikes" "Pink")))
+              (should (string-match-p "/frank · not in chill" (my-test-title-text (my/music-lib--header))))
+              ;; adding to it: the prompt offers that playlist first, and they go
+              (cl-letf (((symbol-function 'completing-read)
+                         (lambda (_p coll &rest args) (should (equal (car coll) "chill")) (nth 4 args))))
+                (my/music-lib-mark-all)
+                (my/music-lib-add-to-playlist))
+              (should-not (funcall titles))
+              ;; the word filter alone again
+              (my/music-lib-not-in nil)
+              (should (equal (funcall titles) '("Ivy" "Nikes" "Pink")))
+              (my/music-lib-not-in chill)
+              (my/music-lib-clear)
+              (should (= (length (funcall titles)) 4)))))
+      (when (file-exists-p chill) (delete-file chill)))))
+
 ;;; sessions: what was playing comes back
 ;; ---------------------------------------------------------------------
 ;; real mpv with no sound (--ao=null) on a generated tone in the sandbox
