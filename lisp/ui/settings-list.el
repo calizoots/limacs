@@ -846,12 +846,22 @@
   :doc "How often an open containers panel checks what's running."
   :var 'my/containers-interval)
 
-;;; music
+;;; discord
 ;; ---------------------------------------------------------------------
 
+(my/defsetting 'code-discord
+  :section "Discord" :title "Show your code" :type 'toggle
+  :doc "\"applying pressure on line N\" / \"at file\", from the tab's code window (M-x presence-mode)."
+  :default nil
+  :var 'presence-mode
+  :set (lambda (on)
+         (when (and (fboundp 'presence-mode)
+                    (not (eq (and on t) (and (bound-and-true-p presence-mode) t))))
+           (presence-mode (if on 1 -1)))))
+
 (my/defsetting 'music-discord
-  :section "Music" :title "Show it on Discord" :type 'toggle
-  :doc "What's playing, as a Discord status of its own: \"Listening to\" the title, the artist, the cover."
+  :section "Discord" :title "Show your music" :type 'toggle
+  :doc "What's playing, as a status of its own: \"Listening to\" the title, the artist, the cover."
   :default nil
   :var 'my/music-discord-mode
   :set (lambda (on)
@@ -860,10 +870,13 @@
            (my/music-discord-mode (if on 1 -1)))))
 
 (my/defsetting 'music-presence-host
-  :section "Music" :title "Discord covers go to" :type 'choice
-  :doc "Where song covers are uploaded for your Discord status; the other is the backup."
+  :section "Discord" :title "Covers go to" :type 'choice
+  :doc "Where song covers are uploaded for the music status; the other is the backup."
   :choices '(("ImgBB" . imgbb) ("Imgur (not in the UK)" . imgur))
   :var 'my/music-presence-host :default 'imgbb)
+
+;;; music
+;; ---------------------------------------------------------------------
 
 (my/defsetting 'music-line-highlight
   :section "Music" :title "Colour the line you're on" :type 'toggle
