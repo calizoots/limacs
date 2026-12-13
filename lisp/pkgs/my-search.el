@@ -38,6 +38,7 @@
 (defvar vertico-posframe-height)
 (defvar vertico-count)
 (defvar orderless-style-dispatchers)
+(declare-function vertico-exit "vertico")
 (defvar my/music-mode-map)
 
 ;;; settings
@@ -274,20 +275,55 @@
                         (eval (plist-get props :enable) t))
                 (list (cons (concat prefix label) command)))))))
 
+;; back out of a list to the search, as it was
+
+(defvar my/search--again nil
+  "Runs the open search again: called with the INPUT and NARROW it had.")
+
+(defvar my/search--last nil
+  "(INPUT . NARROW) of the search when a result was picked.")
+
+(defvar my/search-back-label "‹ Back"
+  "The last item of each list: back to the search.")
+
+(defun my/search-back-or-delete ()
+  "Backspace; on an empty prompt, back to the search instead."
+  (interactive)
+  (if (string-empty-p (minibuffer-contents-no-properties))
+      (throw 'my/search-back t)
+    (call-interactively #'delete-backward-char)))
+
+(defvar-keymap my/search-choose-map
+  "DEL" #'my/search-back-or-delete
+  "<backspace>" #'my/search-back-or-delete)
+
+(defun my/search--go-back ()
+  "Back to the search, in the kind it was on, with an empty prompt."
+  (funcall my/search--again nil (cdr my/search--last)))
+
 (defun my/search--choose (title items)
-  "Ask which of the menu ITEMS to do (the first one when C-RET was used)."
+  "Ask which of the menu ITEMS to do (the first one when C-RET was used).
+The last item, and backspace on an empty prompt, go back to the search."
   (let* ((choices (my/search--flatten items))
+         (back (and my/search--again (not my/search--quick)))
+         (offered (if back (append choices (list (cons my/search-back-label 'back))) choices))
          (choice (if my/search--quick
                      (car choices)
-                   (assoc (completing-read (format "%s: " title)
-                                           (lambda (string pred action)
-                                             (if (eq action 'metadata)
-                                                 '(metadata (display-sort-function . identity))
-                                               (complete-with-action action choices string pred)))
-                                           nil t)
-                          choices))))
-    (when choice
-      (call-interactively (cdr choice)))))
+                   (catch 'my/search-back
+                     (assoc (minibuffer-with-setup-hook
+                                (lambda ()
+                                  (when back
+                                    (use-local-map (make-composed-keymap my/search-choose-map
+                                                                         (current-local-map)))))
+                              (completing-read (format "%s: " title)
+                                               (lambda (string pred action)
+                                                 (if (eq action 'metadata)
+                                                     '(metadata (display-sort-function . identity))
+                                                   (complete-with-action action offered string pred)))
+                                               nil t))
+                            offered)))))
+    (cond ((or (eq choice t) (eq (cdr-safe choice) 'back)) (my/search--go-back))
+          (choice (call-interactively (cdr choice))))))
 
 (defun my/search--music-ready-p ()
   (and (fboundp 'my/music--library-tracks)
@@ -765,7 +801,10 @@ Pages like Music or Services aren't, whatever folder they were opened from."
   "<tab>" #'my/search-next-kind
   "<backtab>" #'my/search-previous-kind
   "C-<return>" #'my/search-quick-exit
-  "C-RET" #'my/search-quick-exit)
+  "C-RET" #'my/search-quick-exit
+  ;; /quick RET goes to Quick, like /quick SPC
+  "RET" #'my/search-enter
+  "<return>" #'my/search-enter)
 
 ;;; /kind and +.ext in the query
 ;; ---------------------------------------------------------------------
@@ -817,6 +856,17 @@ letter (/files: Project files, f, over Recent files, r)."
                  (consult-narrow key))
         (message "No kind called %s (try /files, /buffers, /tabs, /music…)" word)))))
 
+(defun my/search-enter ()
+  "RET: on a bare \"/word\", go to that kind; otherwise pick as usual."
+  (interactive)
+  (let ((text (minibuffer-contents-no-properties)))
+    (if-let ((key (and my/search--kinds
+                       (string-match "\\`/\\([^ /]+\\)\\'" text)
+                       (my/search--kind-for (match-string 1 text) my/search--kinds))))
+        (progn (delete-minibuffer-contents)
+               (consult-narrow key))
+      (vertico-exit))))
+
 (defun my/search--extension (pattern _index _total)
   "Orderless: +.el (or +el) keeps only what ends in .el."
   (when (string-match "\\`\\+\\.?\\([[:alnum:]_.-]+\\)\\'" pattern)
@@ -832,26 +882,35 @@ letter (/files: Project files, f, over Recent files, r)."
          (orderless-style-dispatchers
           (cons #'my/search--extension (bound-and-true-p orderless-style-dispatchers))))
      (minibuffer-with-setup-hook
-         (lambda () (add-hook 'post-command-hook #'my/search--slash-narrow nil t))
+         (lambda ()
+           (add-hook 'post-command-hook #'my/search--slash-narrow nil t)
+           ;; for ‹ Back in the list a result opens
+           (add-hook 'minibuffer-exit-hook
+                     (lambda () (setq my/search--last (cons (minibuffer-contents-no-properties)
+                                                            consult--narrow)))
+                     nil t))
        ,@body)))
 
 ;;; the command
 ;; ---------------------------------------------------------------------
 
-(defun my/search-everywhere (&optional narrow prompt)
+(defun my/search-everywhere (&optional narrow prompt initial)
   "Search tabs, buffers, files, symbols, projects, run configs, actions and music.
 NARROW is a kind's letter to start in (?m music, ?f files...), PROMPT
-replaces \"Search everywhere: \"."
+replaces \"Search everywhere: \", INITIAL is text already typed."
   (interactive)
   (let* ((my/search--quick nil)
          (my/search--origin (if (minibufferp) (window-buffer (minibuffer-selected-window))
                               (current-buffer)))
          (my/search--root (my/search--project-root))
-         (default-directory (or my/search--root default-directory)))
+         (default-directory (or my/search--root default-directory))
+         (my/search--last nil)
+         (my/search--again (lambda (input kind) (my/search-everywhere kind prompt input))))
     (my/search--with-query-tricks my/search-sources
       (consult--multi my/search-sources
                       :prompt (or prompt "Search everywhere: ")
                       :keymap my/search-map
+                      :initial initial
                       :initial-narrow narrow
                       :require-match t
                       :sort nil))))

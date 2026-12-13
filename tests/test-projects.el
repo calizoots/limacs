@@ -158,6 +158,63 @@
     ;; everything else is still there
     (should (member "find-file" actions))))
 
+(ert-deftest search/lists-go-back-to-the-search-as-it-was ()
+  (let* ((again nil)
+         (my/search--again (lambda (input kind) (setq again (list input kind))))
+         (my/search--last '("vol" . ?q))
+         (my/search--quick nil)
+         (ran nil)
+         (items `(("Up 5" ,(lambda () (interactive) (setq ran 'up))))))
+    ;; ‹ Back is offered last
+    (cl-letf (((symbol-function 'completing-read)
+               (lambda (_prompt table &rest _)
+                 (let ((all (all-completions "" table)))
+                   (should (equal all (list "Up 5" my/search-back-label)))
+                   (car (last all))))))
+      (my/search--choose "Volume" items))
+    ;; same kind, nothing typed
+    (should (equal again '(nil ?q)))
+    (should-not ran)
+    ;; backspace on an empty prompt goes back too; with text it deletes
+    (setq again nil)
+    (cl-letf (((symbol-function 'completing-read)
+               (lambda (&rest _)
+                 (with-temp-buffer
+                   (insert "u")
+                   (cl-letf (((symbol-function 'minibuffer-contents-no-properties) #'buffer-string))
+                     (my/search-back-or-delete)
+                     (should (equal (buffer-string) ""))
+                     (my/search-back-or-delete)
+                     "Up 5")))))
+      (my/search--choose "Volume" items))
+    (should (equal again '(nil ?q)))
+    ;; C-RET does the first thing, no list
+    (setq again nil)
+    (let ((my/search--quick t))
+      (my/search--choose "Volume" items))
+    (should (eq ran 'up))
+    (should-not again)))
+
+(ert-deftest search/enter-on-a-bare-slash-word-goes-to-that-kind ()
+  (let ((my/search--kinds my/search-sources)
+        (narrowed nil) (exited nil))
+    (cl-letf (((symbol-function 'consult-narrow) (lambda (k) (setq narrowed k)))
+              ((symbol-function 'vertico-exit) (lambda () (setq exited t)))
+              ((symbol-function 'minibuffer-contents-no-properties) #'buffer-string)
+              ((symbol-function 'delete-minibuffer-contents) #'erase-buffer))
+      (with-temp-buffer
+        (insert "/quick")
+        (my/search-enter)
+        (should (eq narrowed ?q))
+        (should (equal (buffer-string) ""))
+        (should-not exited)
+        ;; anything else picks as usual
+        (setq narrowed nil)
+        (insert "/quick vol")
+        (my/search-enter)
+        (should exited)
+        (should-not narrowed)))))
+
 (ert-deftest search/plus-keeps-one-file-type ()
   (require 'orderless)
   (let* ((orderless-style-dispatchers (list #'my/search--extension))
