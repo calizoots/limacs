@@ -327,4 +327,11 @@
     (should (eq (face-attribute 'my/music-current :background) 'unspecified)))
   (my/music-apply-theme))
 
+(ert-deftest music/tag-python-is-isolated-on-linux-not-on-a-mac ()
+  (let ((system-type 'gnu/linux))
+    (should (equal (car (my/music--python-args)) "-I")))
+  (let ((system-type 'darwin))
+    (should-not (member "-I" (my/music--python-args)))
+    (should (equal (car (my/music--python-args)) "-c"))))
+
 ;;; test-music.el ends here

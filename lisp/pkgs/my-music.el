@@ -1764,6 +1764,11 @@ Run it again to stop."
 ;; nonstandard TXXX frame and mangle comments). lyrics go in the standard
 ;; USLT frame, as LRC text when they're synced, so other players see them
 
+(defun my/music--python-args ()
+  "How python3 runs the tag script: isolated (-I) on Linux, where mutagen
+comes from the system.  A mac keeps it in pip's user folder, which -I hides."
+  (append (unless (eq system-type 'darwin) '("-I")) (list "-c" my/music--tag-script)))
+
 (defconst my/music--tag-script "
 import sys, json
 from mutagen.id3 import ID3, ID3NoHeaderError, TIT2, TPE1, TALB, TDRC, TCON, TRCK, USLT, APIC
@@ -1830,7 +1835,7 @@ with the error text."
         (let* ((buf (generate-new-buffer " *music-tags*"))
                (proc (make-process
                       :name "music-tags" :buffer buf :noquery t :connection-type 'pipe
-                      :command (list "python3" "-c" my/music--tag-script)
+                      :command (cons "python3" (my/music--python-args))
                       :sentinel (lambda (proc _)
                                   (unless (process-live-p proc)
                                     (let ((err (unless (zerop (process-exit-status proc))
@@ -1845,8 +1850,8 @@ with the error text."
       (with-temp-buffer
         (insert json)
         (let* ((coding-system-for-write 'utf-8)
-               (status (call-process-region (point-min) (point-max) "python3" t t nil
-                                            "-c" my/music--tag-script)))
+               (status (apply #'call-process-region (point-min) (point-max) "python3" t t nil
+                              (my/music--python-args))))
           (unless (eql status 0)
             (error "Couldn't write tags: %s"
                    (car (last (split-string (buffer-string) "\n" t))))))))))
