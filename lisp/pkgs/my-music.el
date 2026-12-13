@@ -1830,7 +1830,7 @@ with the error text."
         (let* ((buf (generate-new-buffer " *music-tags*"))
                (proc (make-process
                       :name "music-tags" :buffer buf :noquery t :connection-type 'pipe
-                      :command (list "python3" "-I" "-c" my/music--tag-script)
+                      :command (list "python3" "-c" my/music--tag-script)
                       :sentinel (lambda (proc _)
                                   (unless (process-live-p proc)
                                     (let ((err (unless (zerop (process-exit-status proc))
@@ -1846,7 +1846,7 @@ with the error text."
         (insert json)
         (let* ((coding-system-for-write 'utf-8)
                (status (call-process-region (point-min) (point-max) "python3" t t nil
-                                            "-I" "-c" my/music--tag-script)))
+                                            "-c" my/music--tag-script)))
           (unless (eql status 0)
             (error "Couldn't write tags: %s"
                    (car (last (split-string (buffer-string) "\n" t))))))))))
@@ -3166,6 +3166,9 @@ A track already in it, or twice in TRACKS, goes in once."
                                               (mapcar #'upcase my/music-extensions))
                                       "\\|")
                            "\\)\\'"))
+  (when (eq system-type 'darwin)
+    (setq emms-source-file-directory-tree-function
+          #'emms-source-file-directory-tree-internal))
   ;; our own mode line and page show the track, so turn off emms's
   (emms-mode-line-disable)
   (emms-playing-time-display-mode -1)
