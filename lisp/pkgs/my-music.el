@@ -1445,6 +1445,12 @@ into the file, see `my/music-lyrics-store')."
         (my/music-lyrics--wake)
         (my/music-lyrics--follow)))))
 
+(defun my/music-lyrics--fit-p (window)
+  "Whether all of WINDOW's lyrics fit in it at once (wrapped lines counted)."
+  (with-current-buffer (window-buffer window)
+    (<= (count-screen-lines (point-min) (point-max) nil window)
+        (window-body-height window))))
+
 (defun my/music-lyrics--highlight (seconds)
   "Light up the synced line for SECONDS into the song."
   (when-let ((buf (get-buffer my/music-lyrics-buffer)))
@@ -1474,7 +1480,12 @@ into the file, see `my/music-lyrics-store')."
                           (eql (window-point w) old))
                   (with-selected-window w
                     (goto-char found)
-                    (recenter (/ (window-body-height) 3))))))
+                    ;; a wheel scroll can leave half a line over
+                    (set-window-vscroll w 0 t)
+                    (if (my/music-lyrics--fit-p w)
+                        ;; all of it shows: stay put, only the light moves
+                        (set-window-start w (point-min))
+                      (recenter (/ (window-body-height) 3)))))))
             (setq my/music-lyrics--line found
                   my/music-lyrics--snap nil)))))))
 

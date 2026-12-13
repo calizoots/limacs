@@ -334,4 +334,38 @@
     (should-not (member "-I" (my/music--python-args)))
     (should (equal (car (my/music--python-args)) "-c"))))
 
+(ert-deftest music/lyrics-that-fit-stay-put-and-long-ones-follow ()
+  (let ((fill (lambda (n)
+                (with-current-buffer (get-buffer-create my/music-lyrics-buffer)
+                  (let ((inhibit-read-only t))
+                    (erase-buffer)
+                    (setq my/music-lyrics--line nil my/music-lyrics--snap nil)
+                    (dotimes (i n)
+                      (insert (propertize (format "line %d\n" i) 'my/lyric i 'my/lyric-time i)))
+                    (goto-char (point-min)))))))
+    (save-window-excursion
+      (unwind-protect
+          (progn
+            (delete-other-windows)
+            (switch-to-buffer "*scratch*")
+            (let ((w (split-window-right)))
+              (set-window-buffer w (get-buffer-create my/music-lyrics-buffer))
+              ;; nearly a window's worth: the light goes down to the last
+              ;; line, the page doesn't move (it used to recentre)
+              (let ((n (- (window-body-height w) 2)))
+                (funcall fill n)
+                (set-window-start w (point-min))
+                (dotimes (s n)
+                  (my/music-lyrics--highlight s)
+                  (should (= (window-start w) 1)))
+                (with-current-buffer my/music-lyrics-buffer
+                  (should (= (overlay-start my/music-lyrics--overlay)
+                             (text-property-any (point-min) (point-max) 'my/lyric (1- n))))))
+              ;; more than fits: it follows the line down
+              (funcall fill (* 4 (window-body-height w)))
+              (set-window-start w (point-min))
+              (my/music-lyrics--highlight (* 3 (window-body-height w)))
+              (should (> (window-start w) 1))))
+        (kill-buffer my/music-lyrics-buffer)))))
+
 ;;; test-music.el ends here
