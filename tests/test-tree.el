@@ -69,7 +69,9 @@
            (file (my-test-write dir "gone.rs" "x"))
            (buffer (find-file-noselect file)))
       (unwind-protect
-          (progn
+          ;; a mac's Emacs uses the system Bin even with `trash-directory' set: keep it here
+          (cl-letf (((symbol-function 'system-move-file-to-trash)
+                     (lambda (f) (rename-file f (expand-file-name (file-name-nondirectory f) trash)))))
             (my/tree-delete file)
             (should-not (file-exists-p file))
             (should-not (buffer-live-p buffer))
