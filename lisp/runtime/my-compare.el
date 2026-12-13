@@ -276,14 +276,19 @@ before the current one.")
           (with-temp-file a (insert left "\n"))
           (with-temp-file b (insert right "\n"))
           (with-temp-buffer
-            (call-process "diff" nil t nil
-                          "--old-line-format=<%dn\n" "--new-line-format=>%dn\n"
-                          "--unchanged-line-format=" a b)
+            ;; plain output ("2c2", "3a4,5", "6,7d5"): GNU and BSD (mac) diff agree on it
+            (call-process "diff" nil t nil a b)
             (goto-char (point-min))
-            (while (re-search-forward "^\\([<>]\\)\\([0-9]+\\)$" nil t)
-              (if (equal (match-string 1) "<")
-                  (push (string-to-number (match-string 2)) lefts)
-                (push (string-to-number (match-string 2)) rights)))))
+            (let ((range (lambda (from to)
+                           (let ((from (string-to-number from)))
+                             (number-sequence from (if to (string-to-number to) from))))))
+              (while (re-search-forward
+                      "^\\([0-9]+\\)\\(?:,\\([0-9]+\\)\\)?\\([acd]\\)\\([0-9]+\\)\\(?:,\\([0-9]+\\)\\)?$" nil t)
+                (let ((op (match-string 3)))
+                  (unless (equal op "a")
+                    (setq lefts (append (funcall range (match-string 1) (match-string 2)) lefts)))
+                  (unless (equal op "d")
+                    (setq rights (append (funcall range (match-string 4) (match-string 5)) rights))))))))
       (delete-file a) (delete-file b))
     (cons lefts rights)))
 
