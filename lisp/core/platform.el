@@ -5,10 +5,13 @@
 (setq mac-option-modifier 'meta)
 (setq mac-right-option-modifier 'none)
 
-(defvar my/mac-tool-dirs '("/opt/homebrew/bin" "/opt/homebrew/sbin" "~/.cargo/bin" "~/.local/bin")
+(defvar my/mac-tool-dirs '("/opt/homebrew/bin" "/opt/homebrew/sbin"
+                           "/opt/local/bin" "/opt/local/sbin"
+                           "~/.cargo/bin" "~/.local/bin")
   "Where a Mac keeps tools that an app opened from the Dock doesn't see.
-Homebrew (rg, fd, gls, git), rustup's cargo and rust-analyzer, and the
-Claude Code installer all put theirs in one of these.")
+Homebrew and MacPorts (rg, fd, gls, git), rustup's cargo and
+rust-analyzer, and the Claude Code installer all put theirs in one of
+these.")
 
 (defun my/platform-add-tool-dirs (dirs)
   "Put the folders in DIRS that exist in front of `exec-path' and PATH."
