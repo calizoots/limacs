@@ -49,6 +49,8 @@
 (declare-function my/activity--editor-window "activity-bar")
 (declare-function my/activity-render "activity-bar")
 (declare-function smerge-next "smerge-mode")
+(declare-function my/update "my-update")
+(declare-function my/stashes "my-update")
 
 (defvar my/git-recent-count 8 "How many recent commits the panel lists.")
 (defvar my/git-max-rows 300 "Most changed files listed (a missing .gitignore can mean thousands).")
@@ -278,7 +280,7 @@ In a rebase git's ours is the branch you're going onto; theirs is yours."
   (mapcar (lambda (line)
             (pcase-let ((`(,ref ,subject) (split-string line "\x1f")))
               (list :ref ref :subject subject)))
-          (split-string (or (my/git--out "stash" "list" "--format=%gd%x1f%s") "") "\n" t)))
+          (split-string (or (my/git--out "stash" "list" "--format=%gd%x1f%gs") "") "\n" t)))
 
 ;;; looks
 ;; ---------------------------------------------------------------------
@@ -945,6 +947,7 @@ In a rebase git's ours is the branch you're going onto; theirs is yours."
       ("Amend the last commit" my/git-amend :keys "C")
       ("Undo the last commit" my/git-undo-commit :keys "X")
       "--"
+      ("Update (see what comes in first)…" my/update :keys "SPC g u")
       ("Pull" my/git-pull :keys "F")
       ("Pull (rebase)" my/git-pull-rebase)
       ("Push" my/git-push :keys "P")
@@ -961,6 +964,7 @@ In a rebase git's ours is the branch you're going onto; theirs is yours."
       "--"
       ("Stash changes…" my/git-stash :keys "z")
       ("Pop the last stash" my/git-stash-pop :keys "Z")
+      ("All stashes…" my/stashes :keys "SPC g z")
       "--"
       ("Stage all" my/git-stage-all :keys "S")
       ("Unstage all" my/git-unstage-all :keys "U")
@@ -1068,8 +1072,10 @@ In a rebase git's ours is the branch you're going onto; theirs is yours."
   (if (fboundp 'my/activity--editor-window) (my/activity--editor-window)
     (next-window)))
 
-(defun my/git--show (title root args &optional focus)
-  "Show git ARGS' output in diff-mode in the code area, titled TITLE."
+(defun my/git--show (title root args &optional focus beside)
+  "Show git ARGS' output in diff-mode in the code area, titled TITLE.
+BESIDE: in another window than this one (a list in the code area that
+the diff shouldn't cover)."
   (let* ((default-directory root)
          (output (cdr (apply #'my/git--call args)))
          (buffer (get-buffer-create "*git diff*")))
@@ -1084,7 +1090,12 @@ In a rebase git's ours is the branch you're going onto; theirs is yours."
             header-line-format (concat " " (propertize title 'face 'my/git-section)))
       (when (fboundp 'evil-define-key)
         (evil-define-key 'normal 'local "q" #'quit-window)))
-    (let ((window (my/git--editor-window)))
+    (let ((window (if beside
+                      (display-buffer buffer '((display-buffer-reuse-window
+                                                display-buffer-use-some-window
+                                                display-buffer-pop-up-window)
+                                               (inhibit-same-window . t)))
+                    (my/git--editor-window))))
       (when window
         (set-window-buffer window buffer)
         (set-window-point window 1)

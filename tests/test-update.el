@@ -125,4 +125,68 @@ with f.txt (one / two / three).  MINE's main follows origin/main."
         (should-not (seq-filter (lambda (s) (string-match-p "new from" s)) said)))
       (remhash root my/update--told))))
 
+;;; stashes
+
+(defmacro my-test-with-stashes (dir &rest body)
+  "DIR: a repository with two stashes, \"first\" (f.txt) then \"second\"
+\(f.txt and a new g.txt), and BODY in its *stashes* list."
+  (declare (indent 1))
+  `(my-test-with-repo ,dir
+     (my-test-write ,dir "f.txt" "one\n")
+     (my-test-git ,dir "add" "-A")
+     (my-test-git ,dir "commit" "-qm" "f")
+     (my-test-write ,dir "f.txt" "first change\n")
+     (my-test-git ,dir "stash" "push" "-q" "-m" "first")
+     (my-test-write ,dir "f.txt" "second change\n")
+     (my-test-write ,dir "g.txt" "new\n")
+     (my-test-git ,dir "stash" "push" "-q" "--include-untracked" "-m" "second")
+     (let ((buffer (get-buffer-create " *test stashes*")))
+       (unwind-protect
+           (with-current-buffer buffer
+             (my/stashes-mode)
+             (setq my/stashes--root ,dir default-directory ,dir)
+             (my/stashes-refresh)
+             ,@body)
+         (kill-buffer buffer)))))
+
+(defun my-test-stash-names (dir)
+  (mapcar #'my/stashes--label (split-string (my-test-git dir "stash" "list" "--format=%gs") "\n" t)))
+
+(ert-deftest stashes/lists-each-with-its-files ()
+  (my-test-with-stashes dir
+    (should (string-match-p "STASHES  2" (buffer-string)))
+    (should (string-match-p "second  (main)  2 files" (buffer-string)))
+    (should (string-match-p "first  (main)  1 file " (buffer-string)))
+    ;; the cursor starts on the newest
+    (should (equal (plist-get (my/stashes--at) :ref) "stash@{0}"))))
+
+(ert-deftest stashes/apply-keeps-it-pop-drops-it ()
+  (my-test-with-stashes dir
+    (my/stashes-apply)
+    (should (equal (my-test-git-file dir "g.txt") "new\n"))
+    (should (= (length (my-test-stash-names dir)) 2))
+    (my-test-git dir "checkout" "-q" "--" ".")
+    (my-test-git dir "clean" "-qfd")
+    (my/stashes-pop)
+    (should (equal (my-test-git-file dir "f.txt") "second change\n"))
+    (should (equal (my-test-stash-names dir) '("first  (main)")))))
+
+(ert-deftest stashes/rename-keeps-what-it-holds ()
+  (my-test-with-stashes dir
+    (goto-char (point-min))
+    (search-forward "first")
+    (my/stashes-rename "the drives bit")
+    (should (equal (my-test-stash-names dir) '("the drives bit" "second  (main)")))
+    (my-test-git dir "stash" "pop" "-q" "stash@{0}")
+    (should (equal (my-test-git-file dir "f.txt") "first change\n"))))
+
+(ert-deftest stashes/drop-asks-first ()
+  (my-test-with-stashes dir
+    (cl-letf (((symbol-function 'yes-or-no-p) (lambda (&rest _) nil)))
+      (my/stashes-drop))
+    (should (= (length (my-test-stash-names dir)) 2))
+    (cl-letf (((symbol-function 'yes-or-no-p) (lambda (&rest _) t)))
+      (my/stashes-drop))
+    (should (equal (my-test-stash-names dir) '("first  (main)")))))
+
 ;;; test-update.el ends here

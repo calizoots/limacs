@@ -22,7 +22,7 @@
 ;; Keys (the preview)
 ;; ---------------------------------------------------------------------
 ;;   RET  update (on a commit: show it)    d  the incoming changes
-;;   g    check again                      q  not now
+;;   s    the stashes (SPC g z anywhere)   g  check again     q  not now
 
 (require 'cl-lib)
 (require 'seq)
@@ -302,8 +302,8 @@ RET there updates."
                   (propertize "     if it does, a copy stays in the stash\n" 'face 'my/git-dim))))))
     (insert "\n "
             (propertize (if (and incoming (not op))
-                            "RET update   d the incoming changes   g check again   q not now"
-                          "g check again   q close")
+                            "RET update   d the incoming changes   s stashes   g check again   q not now"
+                          "s stashes   g check again   q close")
                         'face 'my/git-dim)
             "\n")
     (goto-char (point-min))
@@ -314,7 +314,7 @@ RET there updates."
   (interactive)
   (if-let ((c (get-text-property (point) 'my/update-commit)))
       (my/git--show (format "%s  %s" (plist-get c :hash) (plist-get c :subject))
-                    my/update--root (list "show" "--stat" "-p" (plist-get c :hash)))
+                    my/update--root (list "show" "--stat" "-p" (plist-get c :hash)) nil t)
     (my/update-run)))
 
 (defun my/update-show-incoming ()
@@ -322,7 +322,7 @@ RET there updates."
   (interactive)
   (my/git--show (format "Incoming: %s ← %s" (plist-get my/update--data :branch)
                         (plist-get my/update--data :upstream))
-                my/update--root (list "diff" "--stat" "-p" "HEAD...@{u}") t))
+                my/update--root (list "diff" "--stat" "-p" "HEAD...@{u}") nil t))
 
 ;;; updating
 ;; ---------------------------------------------------------------------
@@ -332,7 +332,7 @@ RET there updates."
   (seq-some (lambda (line)
               (pcase-let ((`(,ref ,subject) (split-string line "\x1f")))
                 (and (string-suffix-p (concat ": " message) subject) ref)))
-            (split-string (or (my/git--out "stash" "list" "--format=%gd%x1f%s") "") "\n" t)))
+            (split-string (or (my/git--out "stash" "list" "--format=%gd%x1f%gs") "") "\n" t)))
 
 (defun my/update-run ()
   "Update: stash unsaved work, rebase onto the upstream, put the work back."
@@ -382,12 +382,160 @@ RET there updates."
       (with-current-buffer buffer
         (when (equal my/update--root root) (my/update-refresh))))))
 
+;;; stashes
+;; ---------------------------------------------------------------------
+;; Every stash with what it holds and how old it is (SPC g z, or s in
+;; the preview).  RET shows one beside the list; a applies it and keeps
+;; it, p pops it, D drops it (after asking), r renames it.
+
+(defvar-local my/stashes--root nil "The repository whose stashes these are.")
+
+(define-derived-mode my/stashes-mode special-mode "Stashes"
+  "The stashes of a repository."
+  (setq truncate-lines t))
+
+(defun my/stashes--read (root)
+  "ROOT's stashes, newest first: plists of :ref :subject :ago :files."
+  (let ((default-directory root))
+    (mapcar (lambda (line)
+              (pcase-let ((`(,ref ,subject ,time) (split-string line "\x1f")))
+                (list :ref ref :subject subject
+                      :ago (my/git--ago (string-to-number time))
+                      :files (split-string (or (my/git--out "stash" "show" "--name-only"
+                                                            "--include-untracked" ref)
+                                               "")
+                                           "\n" t))))
+            (split-string (or (my/git--out "stash" "list" "--format=%gd%x1f%gs%x1f%ct") "") "\n" t))))
+
+(defun my/stashes--label (subject)
+  "\"On main: before update\" -> \"before update  (main)\"."
+  (if (string-match "\\`\\(?:On\\|WIP on\\) \\([^:]+\\): \\(.*\\)\\'" subject)
+      (format "%s  (%s)" (match-string 2 subject) (match-string 1 subject))
+    subject))
+
+(defun my/stashes (&optional root)
+  "List the stashes of ROOT (this repository, or the one being updated)."
+  (interactive)
+  (let ((root (or root
+                  (and (derived-mode-p 'my/update-mode) my/update--root)
+                  (ignore-errors (my/git-root))
+                  (user-error "Not in a git repository")))
+        (buffer (get-buffer-create "*stashes*")))
+    (with-current-buffer buffer
+      (unless (derived-mode-p 'my/stashes-mode) (my/stashes-mode))
+      (setq my/stashes--root root
+            default-directory root)
+      (my/stashes-refresh))
+    (let ((window (my/git--editor-window)))
+      (if (and (window-live-p window) (not (derived-mode-p 'my/update-mode)))
+          (progn (set-window-buffer window buffer) (select-window window))
+        (pop-to-buffer buffer)))))
+
+(defun my/stashes-refresh ()
+  "Read the stashes again and redraw."
+  (interactive)
+  (let ((inhibit-read-only t)
+        (line (line-number-at-pos))
+        (stashes (my/stashes--read my/stashes--root)))
+    (erase-buffer)
+    (insert "\n " (propertize "STASHES" 'face 'my/git-section)
+            (if stashes (concat "  " (propertize (number-to-string (length stashes)) 'face 'my/git-badge)) "")
+            "   " (propertize (abbreviate-file-name my/stashes--root) 'face 'my/git-dim) "\n\n")
+    (if (null stashes)
+        (insert "   " (propertize "No stashes" 'face 'my/git-dim) "\n")
+      (dolist (s stashes)
+        (let ((start (point))
+              (n (length (plist-get s :files))))
+          (insert "   " (propertize (plist-get s :ref) 'face 'my/git-dim) "  "
+                  (my/stashes--label (plist-get s :subject)) "  "
+                  (propertize (format "%d %s · %s" n (if (= n 1) "file" "files") (plist-get s :ago))
+                              'face 'my/git-dim)
+                  "\n")
+          (put-text-property start (point) 'my/stash s))))
+    (insert "\n "
+            (propertize (if stashes "RET show   a apply (keep it)   p pop   D drop   r rename   g refresh   q close"
+                          "g refresh   q close")
+                        'face 'my/git-dim)
+            "\n")
+    (goto-char (point-min))
+    (forward-line (1- line))
+    (unless (get-text-property (point) 'my/stash)
+      (when-let ((first (text-property-not-all (point-min) (point-max) 'my/stash nil)))
+        (goto-char first)))))
+
+(defun my/stashes--at ()
+  (or (get-text-property (point) 'my/stash) (user-error "Not on a stash")))
+
+(defun my/stashes-show ()
+  "Show the stash at point beside the list."
+  (interactive)
+  (let ((s (my/stashes--at)))
+    (my/git--show (my/stashes--label (plist-get s :subject)) my/stashes--root
+                  (list "stash" "show" "-p" "--include-untracked" (plist-get s :ref)) nil t)))
+
+(defun my/stashes--then (what)
+  "After WHAT changed the files: reload them, redraw everything."
+  (my/git--revert-after my/stashes--root)
+  (my/git--render-root my/stashes--root)
+  (my/stashes-refresh)
+  (message "%s" what))
+
+(defun my/stashes-apply ()
+  "Put the stash at point's changes back, keeping the stash."
+  (interactive)
+  (let ((s (my/stashes--at)) (default-directory my/stashes--root))
+    (my/git--do "stash" "apply" (plist-get s :ref))
+    (my/stashes--then "Applied (the stash is kept)")))
+
+(defun my/stashes-pop ()
+  "Put the stash at point's changes back and drop it."
+  (interactive)
+  (let ((s (my/stashes--at)) (default-directory my/stashes--root))
+    (my/git--do "stash" "pop" (plist-get s :ref))
+    (my/stashes--then "Popped")))
+
+(defun my/stashes-drop ()
+  "Throw the stash at point away, after asking."
+  (interactive)
+  (let ((s (my/stashes--at)) (default-directory my/stashes--root))
+    (when (yes-or-no-p (format "Drop \"%s\" for good? " (my/stashes--label (plist-get s :subject))))
+      (my/git--do "stash" "drop" (plist-get s :ref))
+      (my/stashes-refresh)
+      (my/git--render-root my/stashes--root))))
+
+(defun my/stashes-rename (name)
+  "Call the stash at point NAME (it moves to the top of the list)."
+  (interactive (list (read-string "New name: "
+                                  (car (split-string (my/stashes--label (plist-get (my/stashes--at) :subject))
+                                                     "  (")))))
+  (let* ((s (my/stashes--at)) (default-directory my/stashes--root)
+         (commit (string-trim (my/git--do "rev-parse" (plist-get s :ref)))))
+    (when (string-empty-p (string-trim name)) (user-error "No name"))
+    ;; git can't rename one: store the same stash again under the new name, then drop the old
+    (my/git--do "stash" "store" "-m" (string-trim name) commit)
+    (my/git--do "stash" "drop" (my/stashes--ref-after-store (plist-get s :ref)))
+    (my/stashes-refresh)
+    (my/git--render-root my/stashes--root)))
+
+(defun my/stashes--ref-after-store (ref)
+  "Where REF (stash@{N}) is after one more stash went on top."
+  (if (string-match "\\`stash@{\\([0-9]+\\)}\\'" ref)
+      (format "stash@{%d}" (1+ (string-to-number (match-string 1 ref))))
+    ref))
+
 ;;; keys
 ;; ---------------------------------------------------------------------
 
 (define-key my/update-mode-map (kbd "RET") #'my/update-ret)
 (define-key my/update-mode-map "d" #'my/update-show-incoming)
 (define-key my/update-mode-map "g" #'my/update-refresh)
+(define-key my/update-mode-map "s" #'my/stashes)
+(define-key my/stashes-mode-map (kbd "RET") #'my/stashes-show)
+(define-key my/stashes-mode-map "a" #'my/stashes-apply)
+(define-key my/stashes-mode-map "p" #'my/stashes-pop)
+(define-key my/stashes-mode-map "D" #'my/stashes-drop)
+(define-key my/stashes-mode-map "r" #'my/stashes-rename)
+(define-key my/stashes-mode-map "g" #'my/stashes-refresh)
 
 (with-eval-after-load 'evil
   (evil-set-initial-state 'my/update-mode 'normal)
@@ -396,12 +544,25 @@ RET there updates."
     (kbd "<return>") #'my/update-ret
     "d" #'my/update-show-incoming
     "g" #'my/update-refresh
+    "s" #'my/stashes
+    "q" #'quit-window)
+  (evil-set-initial-state 'my/stashes-mode 'normal)
+  (evil-define-key 'normal my/stashes-mode-map
+    (kbd "RET") #'my/stashes-show
+    (kbd "<return>") #'my/stashes-show
+    "a" #'my/stashes-apply
+    "p" #'my/stashes-pop
+    "D" #'my/stashes-drop
+    "r" #'my/stashes-rename
+    "g" #'my/stashes-refresh
     "q" #'quit-window)
   (evil-define-key 'normal 'global
-    (kbd "<leader>gu") #'my/update))
+    (kbd "<leader>gu") #'my/update
+    (kbd "<leader>gz") #'my/stashes))
 
 (with-eval-after-load 'which-key
-  (which-key-add-key-based-replacements "SPC g u" "update (preview)"))
+  (which-key-add-key-based-replacements "SPC g u" "update (preview)")
+  (which-key-add-key-based-replacements "SPC g z" "stashes"))
 
 (unless noninteractive (my/update-start))
 
