@@ -138,7 +138,8 @@ shell command: sed, a script, a formatter) and not shown since."
     (with-temp-buffer
       (when (zerop (call-process "git" nil t nil "status" "--porcelain=v1" "-z"
                                  "--untracked-files=all"))
-        (let ((root (string-trim (shell-command-to-string "git rev-parse --show-toplevel"))))
+        ;; the root from DIR as spelled (--show-toplevel resolves links: /var is /private/var on a mac)
+        (let ((root (expand-file-name (string-trim (shell-command-to-string "git rev-parse --show-cdup")))))
           (dolist (entry (split-string (buffer-string) "\0" t))
             (when (> (length entry) 3)
               (let* ((file (expand-file-name (substring entry 3) root))

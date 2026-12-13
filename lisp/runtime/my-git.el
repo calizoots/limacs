@@ -102,8 +102,10 @@
   (let ((default-directory (or dir
                                (and (fboundp 'my/project-root) (my/project-root))
                                default-directory)))
-    (when-let ((top (my/git--out "rev-parse" "--show-toplevel")))
-      (file-name-as-directory (string-trim top)))))
+    ;; from here, as spelled: --show-toplevel resolves links (/var is /private/var on a mac),
+    ;; and then the same repository has two names
+    (when-let ((up (my/git--out "rev-parse" "--show-cdup")))
+      (file-name-as-directory (expand-file-name (string-trim up))))))
 
 ;; background jobs, one at a time per repository
 
