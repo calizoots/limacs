@@ -13,6 +13,12 @@
                          (ido-read-file-name "Find file(as root): ")))
     (find-alternate-file (concat "/sudo:root@localhost:" buffer-file-name))))
 
+;; M-x quit: leave Emacs (unsaved files are asked about first)
+(defun quit ()
+  "Leave Emacs, asking about unsaved files first."
+  (interactive)
+  (save-buffers-kill-emacs))
+
 (provide 'etc)
 
 ;;; etc.el ends here
