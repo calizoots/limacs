@@ -183,9 +183,31 @@
     my/run--detect-zig my/run--detect-go my/run--detect-make)
   "Functions returning run configurations for a project root.")
 
+(defvar my/run--watched-files
+  '("package.json" "bun.lockb" "bun.lock" "pnpm-lock.yaml" "yarn.lock"
+    "Cargo.toml" "examples" "src/bin" "build.zig" "go.mod" "Makefile" "makefile")
+  "Files (and folders) the detectors read: configurations are read again
+only when one of them, or `my/run-config-file', changes.")
+
+(defvar my/run--configs-cache (make-hash-table :test #'equal)
+  "ROOT -> (STAMP . CONFIGS).")
+
+(defun my/run--configs-stamp (root)
+  (cons my/run-detectors
+        (mapcar (lambda (name)
+                  (file-attribute-modification-time
+                   (file-attributes (expand-file-name name root))))
+                (cons my/run-config-file my/run--watched-files))))
+
 (defun my/run-configs (root)
-  "All run configurations for project ROOT."
-  (apply #'append (mapcar (lambda (fn) (funcall fn root)) my/run-detectors)))
+  "All run configurations for project ROOT (read again when its files change)."
+  (let ((stamp (my/run--configs-stamp root))
+        (cached (gethash root my/run--configs-cache)))
+    (if (and cached (equal (car cached) stamp))
+        (cdr cached)
+      (let ((configs (apply #'append (mapcar (lambda (fn) (funcall fn root)) my/run-detectors))))
+        (puthash root (cons stamp configs) my/run--configs-cache)
+        configs))))
 
 (defun my/run--command-string (command)
   (if (and (equal (car command) "sh") (equal (cadr command) "-c"))

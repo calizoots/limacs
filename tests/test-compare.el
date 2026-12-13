@@ -45,12 +45,16 @@
            (task (my/run-start spec root)))
       (while (my/task-live-p task) (accept-process-output nil 0.1))
       (should (eq (my/task-status task) 'succeeded))
-      ;; running it again keeps the first one's output
+      ;; running it again keeps the first one's output, cleaned, even
+      ;; though its task is dropped
       (let ((again (my/run-start spec root)))
         (while (my/task-live-p again) (accept-process-output nil 0.1))
+        (should-not (my/task-get (my/task-id task)))
         (let ((kept (gethash (cons root "echo") my/compare--previous)))
           (should kept)
+          (should (eql (plist-get kept :id) (my/task-id task)))
           (should (eq (plist-get kept :status) 'succeeded))
-          (should (string-match-p "one" (plist-get kept :text))))))))
+          (should (equal (plist-get kept :clean) "one"))
+          (should (string-match-p "one" (plist-get kept :noisy))))))))
 
 ;;; test-compare.el ends here

@@ -55,6 +55,11 @@
 (defvar my/task-stop-timeout 3
   "Seconds to wait after SIGTERM before killing a task with SIGKILL.")
 
+(defvar my/task-keep-finished 300
+  "Seconds a finished task (and its log buffers) stays in memory.
+A log that is on screen stays until it isn't.  Running the same command
+again drops the old run straight away.")
+
 (defvar my/task-environment
   '("FORCE_COLOR=1" "CLICOLOR_FORCE=1" "CARGO_TERM_COLOR=always" "TERM=xterm-256color")
   "Extra environment for tasks, so tools keep their colors.")
@@ -274,7 +279,8 @@ Return the task object."
                 (my/task-started-at task) (current-time))
           (process-put process 'my/task task)
           (process-put process 'my/task-stderr err-proc)
-          (my/task--set-status task 'running))
+          (my/task--set-status task 'running)
+          (my/task--forget-replaced task))
       (error
        (my/task--insert task (format "Failed to start: %s\n" (error-message-string err))
                         'my/task-stderr)
@@ -386,6 +392,43 @@ Return the new task (`pending' until then)."
   (dolist (b (list (my/task-buffer task) (my/task-error-buffer task)))
     (when (buffer-live-p b) (kill-buffer b)))
   (my/task--changed task))
+
+;;; forgetting old runs: replaced by a new one, or finished a while ago
+
+(defun my/task--forgettable-p (task)
+  (and (memq (my/task-status task) '(succeeded failed cancelled))
+       (my/task-stopped-p task)))
+
+(defun my/task--forget-replaced (task)
+  "TASK just started: drop the finished earlier runs of the same command.
+A window showing one of their logs shows TASK's log instead."
+  (dolist (old (my/task-all))
+    (when (and (not (eq old task))
+               (< (my/task-id old) (my/task-id task))
+               (equal (my/task-command old) (my/task-command task))
+               (equal (my/task-project old) (my/task-project task))
+               (equal (my/task-directory old) (my/task-directory task))
+               (my/task--forgettable-p old))
+      (when (buffer-live-p (my/task-buffer old))
+        (dolist (w (get-buffer-window-list (my/task-buffer old) nil t))
+          (set-window-buffer w (my/task-buffer task))))
+      (my/task-delete old))))
+
+(defun my/task--sweep ()
+  "Drop tasks that finished over `my/task-keep-finished' seconds ago,
+unless their log is on screen."
+  (let ((now (float-time)))
+    (dolist (task (my/task-all))
+      (when (and (my/task--forgettable-p task)
+                 (my/task-finished-at task)
+                 (> (- now (float-time (my/task-finished-at task))) my/task-keep-finished)
+                 (not (and (buffer-live-p (my/task-buffer task))
+                           (get-buffer-window (my/task-buffer task) t))))
+        (my/task-delete task)))))
+
+(defvar my/task--sweep-timer nil)
+(unless my/task--sweep-timer
+  (setq my/task--sweep-timer (run-at-time 30 30 #'my/task--sweep)))
 
 (defun my/task-get (id)
   "Return the task with ID."
@@ -601,6 +644,29 @@ first (2 seconds for 200,000 lines); what's older is left as text.")
         (move-marker compilation--parsed (line-beginning-position))))))
 
 (advice-add 'compilation--ensure-parse :before #'my/task--parse-only-the-tail)
+
+(defvar my/task-log-link-line-max 2000
+  "Lines longer than this in a task log aren't searched for file:line links.
+A program printing a whole result set on one line (125,000 chars) made
+compile's 70-odd regexps take seconds on every redisplay.")
+
+(defun my/task--parse-short-lines (parse start end &rest rules)
+  "Around `compilation-parse-errors' in a task log: parse only the runs
+of lines no longer than `my/task-log-link-line-max'."
+  (if (not (derived-mode-p 'my/task-log-mode))
+      (apply parse start end rules)
+    (save-excursion
+      (goto-char start)
+      (let ((from (line-beginning-position)))
+        (while (< (point) end)
+          (let ((bol (point)) (eol (line-end-position)))
+            (when (> (- eol bol) my/task-log-link-line-max)
+              (when (< from bol) (apply parse from bol rules))
+              (setq from (min end (1+ eol))))
+            (goto-char (min end (1+ eol)))))
+        (when (< from end) (apply parse from end rules))))))
+
+(advice-add 'compilation-parse-errors :around #'my/task--parse-short-lines)
 
 (provide 'my-task)
 

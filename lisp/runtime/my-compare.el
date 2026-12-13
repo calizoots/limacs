@@ -46,39 +46,57 @@
 ;;; the last finished run of each configuration
 ;; ---------------------------------------------------------------------
 
-(defvar my/compare--previous (make-hash-table :test #'equal)
-  "(ROOT . NAME) -> (:text :status :duration) of its last finished run
-before the current one.")
+;; A run's text is cleaned once, the moment it finishes, and kept here; its
+;; task (and log buffer) can then go (my-task.el drops old runs).
 
-(defun my/compare--latest (root name &optional finished)
-  "The newest task of configuration NAME in ROOT (only FINISHED ones if asked)."
-  (seq-find (lambda (task)
-              (and (equal (my/task-name task) name)
-                   (or (not finished) (memq (my/task-status task) '(succeeded failed)))))
+(defvar my/compare--runs (make-hash-table :test #'equal)
+  "(ROOT . NAME) -> snapshot of its newest finished run:
+(:id :status :duration :clean TEXT :noisy TEXT).")
+
+(defvar my/compare--previous (make-hash-table :test #'equal)
+  "(ROOT . NAME) -> snapshot of its last finished run before the current one.")
+
+(defvar my/compare--live (make-hash-table :test #'eql)
+  "Task id -> (TICK NOISE . TEXT): a running log, cleaned when it last grew.")
+
+(defun my/compare--latest (root name)
+  "The newest task of configuration NAME in ROOT."
+  (seq-find (lambda (task) (equal (my/task-name task) name))
             (my/run--tasks root)))
 
-(defun my/compare--snapshot (task)
-  (list :text (with-current-buffer (my/task-buffer task) (buffer-string))
-        :status (my/task-status task)
-        :duration (my/task-duration task)))
+(defun my/compare--key (task)
+  (cons (file-name-as-directory (my/task-project task)) (my/task-name task)))
+
+(defun my/compare--on-change (task)
+  "A run finished: clean its text now and keep it.  A task gone: forget its cache."
+  (cond
+   ((not (my/task-get (my/task-id task)))
+    (remhash (my/task-id task) my/compare--live))
+   ((and (my/task-project task)
+         (memq (my/task-status task) '(succeeded failed))
+         (buffer-live-p (my/task-buffer task))
+         (not (eql (plist-get (gethash (my/compare--key task) my/compare--runs) :id)
+                   (my/task-id task))))
+    (let ((text (with-current-buffer (my/task-buffer task) (buffer-string))))
+      (remhash (my/task-id task) my/compare--live)
+      (puthash (my/compare--key task)
+               (list :id (my/task-id task)
+                     :status (my/task-status task)
+                     :duration (my/task-duration task)
+                     :clean (my/compare--clean text nil)
+                     :noisy (my/compare--clean text t))
+               my/compare--runs)))))
+
+(add-hook 'my/task-changed-hook #'my/compare--on-change)
 
 (defun my/compare--keep-last (&rest args)
-  "Before a task starts, keep its configuration's last finished run."
+  "Before a task starts, its newest finished run becomes the last one."
   (let ((name (plist-get args :name))
         (root (plist-get args :project)))
     (when (and name root)
-      (when-let ((done (my/compare--latest (file-name-as-directory root) name t)))
-        (when (buffer-live-p (my/task-buffer done))
-          (puthash (cons (file-name-as-directory root) name)
-                   (my/compare--snapshot done) my/compare--previous))))))
+      (when-let ((done (gethash (cons (file-name-as-directory root) name) my/compare--runs)))
+        (puthash (cons (file-name-as-directory root) name) done my/compare--previous)))))
 
-(defun my/compare--keep-last-run (spec root)
-  "Before SPEC runs again (which drops its old run), keep its last finished run."
-  (my/compare--keep-last :name (plist-get spec :name) :project root))
-
-;; my/run-start drops the old run first, so keep it before that;
-;; restarts from the panel go straight to my/task-start
-(advice-add 'my/run-start :before #'my/compare--keep-last-run)
 (advice-add 'my/task-start :before #'my/compare--keep-last)
 
 ;;; rerun on save
@@ -119,20 +137,33 @@ before the current one.")
 
 (defvar my/compare--save-timers (make-hash-table :test #'equal))
 
+(defun my/compare--newest-task-id (root)
+  (or (seq-max (cons 0 (mapcar #'my/task-id (my/run--tasks root)))) 0))
+
 (defun my/compare--after-save ()
-  "Saving a file in a project with watched configurations reruns them."
+  "Saving a file in a project with watched configurations reruns them.
+A project reached by two paths (a symlink) reruns once, under the path
+whose runs are newest."
   (when buffer-file-name
-    (let ((file (file-truename buffer-file-name)))
+    (let ((file (file-truename buffer-file-name))
+          (chosen '()))                 ; truename -> root
       (maphash
        (lambda (root entry)
-         (when (and (cdr entry)
-                    (string-prefix-p (file-truename root) file)
-                    (not (string-match-p "/\\(target\\|\\.git\\|node_modules\\)/"
-                                         (substring file (length (file-truename root))))))
-           (when-let ((old (gethash root my/compare--save-timers))) (cancel-timer old))
-           (puthash root (run-at-time 0.4 nil #'my/compare--rerun-watched root)
-                    my/compare--save-timers)))
-       my/compare--watch))))
+         (let ((true (file-truename root)))
+           (when (and (cdr entry)
+                      (string-prefix-p true file)
+                      (not (string-match-p "/\\(target\\|\\.git\\|node_modules\\)/"
+                                           (substring file (length true)))))
+             (let ((other (cdr (assoc true chosen))))
+               (when (or (not other)
+                         (> (my/compare--newest-task-id root) (my/compare--newest-task-id other)))
+                 (setf (alist-get true chosen nil nil #'equal) root))))))
+       my/compare--watch)
+      (dolist (pair chosen)
+        (let ((root (cdr pair)))
+          (when-let ((old (gethash root my/compare--save-timers))) (cancel-timer old))
+          (puthash root (run-at-time 0.4 nil #'my/compare--rerun-watched root)
+                   my/compare--save-timers))))))
 
 (add-hook 'after-save-hook #'my/compare--after-save)
 
@@ -188,6 +219,16 @@ before the current one.")
 (defvar-local my/compare--side nil "left or right.")
 (defvar-local my/compare--shown nil "What was last drawn, to skip redraws.")
 
+(defun my/compare--current (root name sub &optional against)
+  "Source for NAME's newest run: its saved snapshot once finished (the task
+may be gone by then), else the task itself."
+  (let* ((task (my/compare--latest root name))
+         (snap (gethash (cons root name) my/compare--runs)))
+    (append (list :title name :sub sub :against against)
+            (if (and task (not (eql (my/task-id task) (plist-get snap :id))))
+                (list :task task)
+              (list :snapshot snap)))))
+
 (defun my/compare--sources (root)
   "(LEFT RIGHT), each (:title :sub :task TASK) or (:title :sub :snapshot PLIST)."
   (let ((state (gethash root my/compare--states)))
@@ -196,11 +237,10 @@ before the current one.")
        (let ((name (plist-get state :name)))
          (list (list :title name :sub "last run"
                      :snapshot (gethash (cons root name) my/compare--previous))
-               (list :title name :sub "this run"
-                     :task (my/compare--latest root name)
-                     :against (gethash (cons root name) my/compare--previous)))))
+               (my/compare--current root name "this run"
+                                    (gethash (cons root name) my/compare--previous)))))
       (_
-       (mapcar (lambda (name) (list :title name :sub "latest run" :task (my/compare--latest root name)))
+       (mapcar (lambda (name) (my/compare--current root name "latest run"))
                (plist-get state :names))))))
 
 (defconst my/compare--noise
@@ -233,12 +273,20 @@ before the current one.")
 
 (defun my/compare--source-text (source noise)
   (cond ((plist-get source :task)
-         (let ((buffer (my/task-buffer (plist-get source :task))))
-           (if (buffer-live-p buffer)
-               (my/compare--clean (with-current-buffer buffer (buffer-string)) noise)
-             "")))
+         ;; still running (or stopped): cleaned again only when the log grew
+         (let* ((task (plist-get source :task))
+                (buffer (my/task-buffer task)))
+           (if (not (buffer-live-p buffer))
+               ""
+             (let ((tick (buffer-modified-tick buffer))
+                   (cached (gethash (my/task-id task) my/compare--live)))
+               (if (and cached (eql (car cached) tick) (eq (cadr cached) noise))
+                   (cddr cached)
+                 (let ((text (my/compare--clean (with-current-buffer buffer (buffer-string)) noise)))
+                   (puthash (my/task-id task) (cons tick (cons noise text)) my/compare--live)
+                   text))))))
         ((plist-get source :snapshot)
-         (my/compare--clean (plist-get (plist-get source :snapshot) :text) noise))
+         (plist-get (plist-get source :snapshot) (if noise :noisy :clean)))
         (t nil)))
 
 (defun my/compare--status (source)
