@@ -9,6 +9,7 @@
 (my/load-path-setup user-emacs-directory)
 
 ;;(require 'presence)
+(require 'packages)
 
 ;; keybinds
 (require 'my-keys)
@@ -19,7 +20,6 @@
 (require 'languages)
 (require 'settings)
 (require 'platform)
-(require 'packages)
 (require 'buffers)
 (require 'themes)
 (require 'theme-collection)

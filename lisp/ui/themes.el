@@ -27,8 +27,7 @@
           (agenda-date . (variable-pitch regular 1.3))
           (t . (regular 1.15))))
 
-  (setq modus-themes-common-palette-overrides nil)
-  (load-theme 'ef-tritanopia-dark t))
+  (setq modus-themes-common-palette-overrides nil))
 
 (use-package ef-themes
   :ensure t
@@ -36,11 +35,11 @@
   :init
   (ef-themes-take-over-modus-themes-mode 1)
   :config
-  
-  (setq modus-themes-mixed-fonts t)
-  (setq modus-themes-italic-constructs t))
+  (setq modus-themes-mixed-fonts t
+        modus-themes-italic-constructs t)
+  (load-theme 'ef-tritanopia-dark t))
 
-(add-to-list 'custom-theme-load-path "/Users/crack/.emacs.d/themes/pink-bliss-uwu")
+(add-to-list 'custom-theme-load-path "/Users/lim/.emacs.d/themes/pink-bliss-uwu")
 
 ;; (use-package pink-bliss-uwu-theme
 ;;   :config

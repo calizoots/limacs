@@ -12,7 +12,7 @@
 
 (set-face-attribute 'default nil
                     :family "JetBrains Mono"
-                    :height 110)
+                    :height 120)
 (ido-mode 1)
 (menu-bar-mode -1)
 (tool-bar-mode -1)
