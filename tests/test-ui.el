@@ -192,6 +192,26 @@
             (should hidden)))
       (kill-buffer buffer))))
 
+(ert-deftest ui/update-and-stashes-are-panels-with-title-bars ()
+  (require 'my-update)
+  (dolist (case '((my/update-mode update "UPDATE" "RET update")
+                  (my/stashes-mode stashes "STASHES" "a apply")))
+    (pcase-let ((`(,mode ,kind ,title ,hint) case))
+      (let ((buffer (get-buffer-create (format " *test %s*" kind))))
+        (unwind-protect
+            (save-window-excursion
+              (my-test-plain-windows)
+              (with-current-buffer buffer (funcall mode))
+              (let ((window (my/update--panel buffer)))
+                (should (eq (my/panel-kind window) kind))
+                (should (my/column-window-p window))         ; the right column
+                (should (my/panel--draggable-p window))
+                (should (eq (window-parameter window 'mode-line-format) 'none))
+                (let ((header (window-parameter window 'header-line-format)))
+                  (should (seq-some (lambda (part) (and (stringp part) (string-match-p title part))) header))
+                  (should (seq-some (lambda (part) (and (stringp part) (string-match-p hint part))) header)))))
+          (kill-buffer buffer))))))
+
 (ert-deftest ui/borders-are-wide-to-grab-but-drawn-1px ()
   (let ((saved my/divider-grab))
     (unwind-protect

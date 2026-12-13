@@ -42,6 +42,10 @@
 (declare-function claude-code-ide--display-buffer-in-side-window "claude-code-ide")
 (declare-function my/airpods-page "my-airpods")
 (declare-function my/airpods-page-refresh "my-airpods")
+(declare-function my/update "my-update")
+(declare-function my/update-refresh "my-update")
+(declare-function my/stashes "my-update")
+(declare-function my/stashes-refresh "my-update")
 (declare-function my/music-lyrics--frame "my-music")
 (declare-function my/music-lyrics--hide "my-music")
 (declare-function my/music-lyrics-pop-toggle "my-music")
@@ -472,6 +476,8 @@ Opening Claude again keeps the terminal: then both stay, until one closes.")
             ((window-parameter window 'my-problems-panel) 'problems)
             ((my/claude-buffer-p buffer) 'claude)
             ((derived-mode-p 'my/airpods-page-mode) 'airpods)
+            ((derived-mode-p 'my/update-mode) 'update)
+            ((derived-mode-p 'my/stashes-mode) 'stashes)
             ((derived-mode-p 'my/music-lyrics-mode) 'lyrics)
             ((derived-mode-p 'flycheck-error-list-mode) 'problems)))))
 
@@ -479,7 +485,7 @@ Opening Claude again keeps the terminal: then both stay, until one closes.")
   (pcase kind
     ('explorer "EXPLORER") ('git "SOURCE CONTROL") ('terminal "TERMINAL")
     ('run "RUN") ('containers "CONTAINERS") ('problems "PROBLEMS") ('claude "CLAUDE CODE")
-    ('airpods "AIRPODS") ('lyrics "LYRICS")))
+    ('airpods "AIRPODS") ('lyrics "LYRICS") ('update "UPDATE") ('stashes "STASHES")))
 
 (defun my/panel--hints (buffer)
   "BUFFER's own key hints (its header line, minus its title), if it has some."
@@ -512,6 +518,8 @@ Opening Claude again keeps the terminal: then both stay, until one closes.")
                  ((or 'terminal 'claude) nil)
                  ('airpods (bound-and-true-p my/airpods-page-keys))
                  ('lyrics (bound-and-true-p my/music-lyrics-keys))
+                 ('update (bound-and-true-p my/update-keys))
+                 ('stashes (bound-and-true-p my/stashes-keys))
                  (_ (my/panel--hints (window-buffer window))))))
     `(,(my/panel--grip " ") ,(my/panel--grip (propertize (my/panel--title kind) 'face 'my/panel-title))
       ,(my/panel--grip
@@ -553,6 +561,10 @@ refresh, ⋯; Problems: its counts, which filter)."
                ""))
     ('airpods (my/panel--button (my/panel--icon "nf-cod-refresh" "↻") "Refresh  (g)"
                                 (lambda (window) (with-selected-window window (my/airpods-page-refresh)))))
+    ('update (my/panel--button (my/panel--icon "nf-cod-refresh" "↻") "Check again  (g)"
+                               (lambda (window) (with-selected-window window (my/update-refresh t)))))
+    ('stashes (my/panel--button (my/panel--icon "nf-cod-refresh" "↻") "Refresh  (g)"
+                                (lambda (window) (with-selected-window window (my/stashes-refresh)))))
     ('lyrics (if (and (fboundp 'my/music-lyrics--frame) (my/music-lyrics--frame))
                  (my/panel--button (my/panel--icon "nf-cod-layout_sidebar_right" "⤡")
                                    "Dock beside the music  (P)"
@@ -645,7 +657,8 @@ refresh, ⋯; Problems: its counts, which filter)."
     ('claude (+ (bound-and-true-p claude-code-ide-window-width)
                 (- (window-total-width window) (window-body-width window))))
     ('containers (bound-and-true-p my/containers-panel-width))
-    ('airpods (bound-and-true-p my/airpods-page-width))))
+    ('airpods (bound-and-true-p my/airpods-page-width))
+    ((or 'update 'stashes) (bound-and-true-p my/update-width))))
 
 (defun my/panel--usual-height (kind)
   "Lines KIND's panel has at the bottom."
@@ -742,6 +755,8 @@ width, and two panels there share its height half and half."
     ('claude (require 'claude-code-ide)
              (select-window (claude-code-ide--display-buffer-in-side-window buffer)))
     ('airpods (my/airpods-page))
+    ('update (my/update))
+    ('stashes (my/stashes))
     (_ (select-window (display-buffer-in-side-window buffer '((side . bottom) (slot . 1)))))))
 
 (defun my/panel-back (&optional window)

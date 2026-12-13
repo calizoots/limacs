@@ -175,6 +175,26 @@ that has, else this one, else the config."
         here
         (my/git-root user-emacs-directory))))
 
+(defvar my/update-width 76 "Columns the Update and Stashes panels take on the right.")
+
+(defvar my/update-keys "RET update  d incoming  s stashes  g check again  q close"
+  "The Update panel's keys, for its title bar.")
+
+(defun my/update--panel (buffer)
+  "Show BUFFER as a panel in the right column (title bar and all), and go there."
+  (let ((window (or (get-buffer-window buffer)
+                    (display-buffer-in-side-window
+                     buffer `((side . right) (slot . 1) (window-width . ,my/update-width))))))
+    (select-window window)
+    (when (fboundp 'my/panel-decorate) (my/panel-decorate))
+    (when (fboundp 'my/activity-render) (my/activity-render))
+    window))
+
+(defun my/update-close ()
+  "Close this panel."
+  (interactive)
+  (if (fboundp 'my/panel-close) (my/panel-close) (quit-window)))
+
 (defun my/update ()
   "Show what updating would do (this repository, or the one with news).
 RET there updates."
@@ -186,10 +206,7 @@ RET there updates."
       (setq my/update--root root
             default-directory root)
       (my/update-refresh t))
-    (let ((window (my/git--editor-window)))
-      (if (window-live-p window)
-          (progn (set-window-buffer window buffer) (select-window window))
-        (pop-to-buffer buffer)))))
+    (my/update--panel buffer)))
 
 (defun my/update-refresh (&optional fetch)
   "Read the repository again and redraw (FETCH: fetch first, in the background)."
@@ -242,8 +259,8 @@ RET there updates."
          (overlap (plist-get d :overlap))
          (op (plist-get d :op)))
     (erase-buffer)
-    (insert "\n " (propertize "UPDATE" 'face 'my/git-section) "   "
-            (propertize (abbreviate-file-name my/update--root) 'face 'my/git-dim) "\n")
+    ;; the title bar says UPDATE: here, which repository
+    (insert "\n " (propertize (abbreviate-file-name my/update--root) 'face 'my/git-dim) "\n")
     (cond
      ((not (plist-get d :branch))
       (insert "\n   Not on a branch: nothing to update.\n"))
@@ -251,7 +268,8 @@ RET there updates."
       (insert "\n   " (plist-get d :branch)
               " doesn't follow a remote branch: nothing to update from.\n"))
      (t
-      (insert " " (plist-get d :branch) " ← " (plist-get d :upstream)
+      (insert " " (propertize (plist-get d :branch) 'face 'my/git-section)
+              (propertize (concat " ← " (plist-get d :upstream)) 'face 'my/git-dim)
               (if my/update--checking (propertize "   checking…" 'face 'my/git-dim) "")
               "\n")
       (when op
@@ -300,12 +318,6 @@ RET there updates."
                                    'face 'my/git-conflict)
                   "\n"
                   (propertize "     if it does, a copy stays in the stash\n" 'face 'my/git-dim))))))
-    (insert "\n "
-            (propertize (if (and incoming (not op))
-                            "RET update   d the incoming changes   s stashes   g check again   q not now"
-                          "s stashes   g check again   q close")
-                        'face 'my/git-dim)
-            "\n")
     (goto-char (point-min))
     (forward-line (1- line))))
 
@@ -314,7 +326,7 @@ RET there updates."
   (interactive)
   (if-let ((c (get-text-property (point) 'my/update-commit)))
       (my/git--show (format "%s  %s" (plist-get c :hash) (plist-get c :subject))
-                    my/update--root (list "show" "--stat" "-p" (plist-get c :hash)) nil t)
+                    my/update--root (list "show" "--stat" "-p" (plist-get c :hash)))
     (my/update-run)))
 
 (defun my/update-show-incoming ()
@@ -322,7 +334,7 @@ RET there updates."
   (interactive)
   (my/git--show (format "Incoming: %s ← %s" (plist-get my/update--data :branch)
                         (plist-get my/update--data :upstream))
-                my/update--root (list "diff" "--stat" "-p" "HEAD...@{u}") nil t))
+                my/update--root (list "diff" "--stat" "-p" "HEAD...@{u}")))
 
 ;;; updating
 ;; ---------------------------------------------------------------------
@@ -384,11 +396,15 @@ RET there updates."
 
 ;;; stashes
 ;; ---------------------------------------------------------------------
-;; Every stash with what it holds and how old it is (SPC g z, or s in
-;; the preview).  RET shows one beside the list; a applies it and keeps
-;; it, p pops it, D drops it (after asking), r renames it.
+;; Every stash with what it holds and how old it is, in a panel on the
+;; right (SPC g z, or s in the preview).  RET shows one in the code
+;; area; a applies it and keeps it, p pops it, D drops it (after
+;; asking), r renames it.
 
 (defvar-local my/stashes--root nil "The repository whose stashes these are.")
+
+(defvar my/stashes-keys "RET show  a apply  p pop  D drop  r rename  g refresh  q close"
+  "The Stashes panel's keys, for its title bar.")
 
 (define-derived-mode my/stashes-mode special-mode "Stashes"
   "The stashes of a repository."
@@ -426,10 +442,7 @@ RET there updates."
       (setq my/stashes--root root
             default-directory root)
       (my/stashes-refresh))
-    (let ((window (my/git--editor-window)))
-      (if (and (window-live-p window) (not (derived-mode-p 'my/update-mode)))
-          (progn (set-window-buffer window buffer) (select-window window))
-        (pop-to-buffer buffer)))))
+    (my/update--panel buffer)))
 
 (defun my/stashes-refresh ()
   "Read the stashes again and redraw."
@@ -438,9 +451,10 @@ RET there updates."
         (line (line-number-at-pos))
         (stashes (my/stashes--read my/stashes--root)))
     (erase-buffer)
-    (insert "\n " (propertize "STASHES" 'face 'my/git-section)
+    ;; the title bar says STASHES: here, whose and how many
+    (insert "\n " (propertize (abbreviate-file-name my/stashes--root) 'face 'my/git-dim)
             (if stashes (concat "  " (propertize (number-to-string (length stashes)) 'face 'my/git-badge)) "")
-            "   " (propertize (abbreviate-file-name my/stashes--root) 'face 'my/git-dim) "\n\n")
+            "\n\n")
     (if (null stashes)
         (insert "   " (propertize "No stashes" 'face 'my/git-dim) "\n")
       (dolist (s stashes)
@@ -452,11 +466,6 @@ RET there updates."
                               'face 'my/git-dim)
                   "\n")
           (put-text-property start (point) 'my/stash s))))
-    (insert "\n "
-            (propertize (if stashes "RET show   a apply (keep it)   p pop   D drop   r rename   g refresh   q close"
-                          "g refresh   q close")
-                        'face 'my/git-dim)
-            "\n")
     (goto-char (point-min))
     (forward-line (1- line))
     (unless (get-text-property (point) 'my/stash)
@@ -467,11 +476,11 @@ RET there updates."
   (or (get-text-property (point) 'my/stash) (user-error "Not on a stash")))
 
 (defun my/stashes-show ()
-  "Show the stash at point beside the list."
+  "Show the stash at point in the code area."
   (interactive)
   (let ((s (my/stashes--at)))
     (my/git--show (my/stashes--label (plist-get s :subject)) my/stashes--root
-                  (list "stash" "show" "-p" "--include-untracked" (plist-get s :ref)) nil t)))
+                  (list "stash" "show" "-p" "--include-untracked" (plist-get s :ref)))))
 
 (defun my/stashes--then (what)
   "After WHAT changed the files: reload them, redraw everything."
@@ -545,7 +554,7 @@ RET there updates."
     "d" #'my/update-show-incoming
     "g" #'my/update-refresh
     "s" #'my/stashes
-    "q" #'quit-window)
+    "q" #'my/update-close)
   (evil-set-initial-state 'my/stashes-mode 'normal)
   (evil-define-key 'normal my/stashes-mode-map
     (kbd "RET") #'my/stashes-show
@@ -555,7 +564,7 @@ RET there updates."
     "D" #'my/stashes-drop
     "r" #'my/stashes-rename
     "g" #'my/stashes-refresh
-    "q" #'quit-window)
+    "q" #'my/update-close)
   (evil-define-key 'normal 'global
     (kbd "<leader>gu") #'my/update
     (kbd "<leader>gz") #'my/stashes))

@@ -154,7 +154,7 @@ with f.txt (one / two / three).  MINE's main follows origin/main."
 
 (ert-deftest stashes/lists-each-with-its-files ()
   (my-test-with-stashes dir
-    (should (string-match-p "STASHES  2" (buffer-string)))
+    (should (string-match-p "  2\n" (buffer-string)))       ; how many, by the folder
     (should (string-match-p "second  (main)  2 files" (buffer-string)))
     (should (string-match-p "first  (main)  1 file " (buffer-string)))
     ;; the cursor starts on the newest

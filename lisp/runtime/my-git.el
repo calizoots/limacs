@@ -1072,10 +1072,8 @@ In a rebase git's ours is the branch you're going onto; theirs is yours."
   (if (fboundp 'my/activity--editor-window) (my/activity--editor-window)
     (next-window)))
 
-(defun my/git--show (title root args &optional focus beside)
-  "Show git ARGS' output in diff-mode in the code area, titled TITLE.
-BESIDE: in another window than this one (a list in the code area that
-the diff shouldn't cover)."
+(defun my/git--show (title root args &optional focus)
+  "Show git ARGS' output in diff-mode in the code area, titled TITLE."
   (let* ((default-directory root)
          (output (cdr (apply #'my/git--call args)))
          (buffer (get-buffer-create "*git diff*")))
@@ -1090,12 +1088,7 @@ the diff shouldn't cover)."
             header-line-format (concat " " (propertize title 'face 'my/git-section)))
       (when (fboundp 'evil-define-key)
         (evil-define-key 'normal 'local "q" #'quit-window)))
-    (let ((window (if beside
-                      (display-buffer buffer '((display-buffer-reuse-window
-                                                display-buffer-use-some-window
-                                                display-buffer-pop-up-window)
-                                               (inhibit-same-window . t)))
-                    (my/git--editor-window))))
+    (let ((window (my/git--editor-window)))
       (when window
         (set-window-buffer window buffer)
         (set-window-point window 1)

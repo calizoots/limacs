@@ -357,7 +357,7 @@ would take for TARGET, or nil."
   (and (window-live-p window)
        ;; not in a frame of its own (the popped-out lyrics): nowhere to drop
        (not (my/panel--frame-p (window-frame window)))
-       (memq (my/panel-kind window) '(terminal run containers problems claude airpods lyrics))))
+       (memq (my/panel-kind window) '(terminal run containers problems claude airpods lyrics update stashes))))
 
 (defun my/panel-drop (window target)
   "Move the panel in WINDOW to TARGET (see `my/panel--drop-target')."
