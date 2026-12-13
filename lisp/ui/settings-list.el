@@ -783,27 +783,28 @@
   (dolist (drive my/drives)
     (let* ((name (plist-get drive :name))
            (title (my/settings--drive-title drive))
-           (get (lambda (key) (lambda () (plist-get (my/drive-named name) key)))))
+           ;; :device and :mount may differ per OS: this one's
+           (get (lambda (key) (lambda () (my/drive-get (my/drive-named name) key)))))
       (my/defsetting (intern (format "drive-%s-device" name))
         :section "Drives" :title (format "%s: partition" title) :type 'choice
         :doc (lambda () (format "Which partition it is (%s). Plugged-in USB drives first."
                                 (my/drive-status (my/drive-named name))))
-        :choices (lambda () (my/drive-device-choices (plist-get (my/drive-named name) :device)
+        :choices (lambda () (my/drive-device-choices (my/drive-get (my/drive-named name) :device)
                                                      (eq (plist-get (my/drive-named name) :how) 'veracrypt)))
-        :default (plist-get drive :device)
+        :default (my/drive-get drive :device)
         :get (funcall get :device)
         :set (lambda (device) (my/drive-set name :device device)))
       (my/defsetting (intern (format "drive-%s-how" name))
         :section "Drives" :title (format "%s: kind" title) :type 'choice
         :doc "VeraCrypt opens with VeraCrypt's own password window; plain ones just mount."
-        :choices '(("Plain" . udisks) ("VeraCrypt" . veracrypt))
+        :choices '(("Plain" . plain) ("VeraCrypt" . veracrypt))
         :default (plist-get drive :how)
         :get (funcall get :how)
         :set (lambda (how) (my/drive-set name :how how)))
       (my/defsetting (intern (format "drive-%s-mount" name))
         :section "Drives" :title (format "%s: opens at" title) :type 'text
         :doc "Where its files appear once it's open (VeraCrypt: its mount folder)."
-        :default (plist-get drive :mount)
+        :default (my/drive-get drive :mount)
         :get (funcall get :mount)
         :set (lambda (mount) (my/drive-set name :mount (file-name-as-directory (expand-file-name mount)))))
       (my/defsetting (intern (format "drive-%s-open" name))
@@ -815,7 +816,7 @@
         :action (lambda ()
                   (let ((d (my/drive-named name)))
                     (if (my/drive-mounted-p d)
-                        (dired-other-window (plist-get d :mount))
+                        (dired-other-window (my/drive-get d :mount))
                       (my/drive-ensure d "Settings"))))))))
 
 (my/defsetting 'drive-wait

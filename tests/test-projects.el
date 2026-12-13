@@ -72,8 +72,9 @@
       (should (equal (plist-get (my/drive-for-path (expand-file-name "link/x.rs" dir)) :name) "t"))
       (should-not (my/drive-for-path "/etc/hosts")))))
 
-(ert-deftest drives/mounted-reads-proc-mounts ()
-  (should (my/drive-mounted-p '(:mount "/proc/")))
+(ert-deftest drives/mounted-reads-the-mount-table ()
+  ;; / is mounted everywhere (/proc only on Linux)
+  (should (my/drive-mounted-p '(:mount "/")))
   (should-not (my/drive-mounted-p '(:mount "/definitely/not/mounted/"))))
 
 (ert-deftest session/describes-buffers-it-can-bring-back ()

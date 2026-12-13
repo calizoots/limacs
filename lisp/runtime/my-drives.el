@@ -1,13 +1,14 @@
 ;;; runtime/my-drives.el  -*- lexical-binding: t; -*-
 
-;; external drives: plug in, mount, unlock
+;; external drives: plug in, mount, unlock  (GNU/Linux and macOS)
 
 ;; Some things live on the USB drive: the music on its plain "pub"
 ;; partition, code projects on its VeraCrypt partition.  Anything that
 ;; needs a path on one of them asks for it with `my/drive-ensure':
 ;;
 ;;   mounted already            carry on
-;;   plugged in, plain          mount it with udisksctl (no prompt)
+;;   plugged in, plain          mount it (udisksctl on Linux, diskutil on
+;;                              macOS; no prompt)
 ;;   plugged in, VeraCrypt      open VeraCrypt's own password window and
 ;;                              wait for the volume to appear (the
 ;;                              password never goes through Emacs)
@@ -15,6 +16,15 @@
 ;;                              itself once the drive shows up
 ;;
 ;; Any key while waiting skips the drive.
+;;
+;; Per-OS values: :mount and :device can be a plain string (same
+;; everywhere) or an alist keyed by `system-type', e.g.
+;;   ((gnu/linux . "/run/media/me/pub/") (darwin . "/Volumes/pub/"))
+;;
+;; On macOS :device is anything `diskutil info' accepts: best is the
+;; volume UUID or the "Disk / Partition UUID" (stable across plugs).
+;; Find them with:  diskutil info /Volumes/pub | grep UUID
+;;            or:   diskutil list   then   diskutil info diskNsM
 
 (require 'cl-lib)
 (require 'seq)
@@ -22,22 +32,36 @@
 
 (defvar my/drives
   '(( :name "pub" :title "the USB drive (pub)"
-      :mount "/run/media/lim3r/pub/"
-      :device "/dev/disk/by-label/pub"
-      :how udisks)
+      :mount ((gnu/linux . "/run/media/lim3r/pub/")
+              (darwin    . "/Volumes/pub/"))
+      :device ((gnu/linux . "/dev/disk/by-label/pub")
+               ;; TODO: put pub's Volume UUID here (see header)
+               (darwin    . "1BFC5F63-8506-440D-8D7A-105299BB2440"))
+      :how plain)
     ( :name "vault" :title "the encrypted USB partition"
-      :mount "/media/veracrypt1/"
-      :device "/dev/disk/by-partuuid/f2e14322-72ac-419d-b059-6c84ebda2b37"
+      :mount ((gnu/linux . "/media/veracrypt1/")
+              (darwin    . "/Volumes/veracrypt1/"))
+      :device ((gnu/linux . "/dev/disk/by-partuuid/f2e14322-72ac-419d-b059-6c84ebda2b37")
+               ;; same GPT partition UUID; diskutil shows it upper-case
+               (darwin    . "F2E14322-72AC-419D-B059-6C84EBDA2B37"))
       :how veracrypt))
   "Drives that come and go.
-:mount is where its files appear, :device the partition (a stable
-/dev/disk/by-* link), :how is `udisks' (plain) or `veracrypt'.")
+:mount is where its files appear, :device identifies the partition
+\(a /dev/disk/by-* link on Linux, a UUID for diskutil on macOS), :how
+is `plain' or `veracrypt'.  :mount and :device may be per-OS alists.")
 
 (defvar my/drive-wait-seconds 300
   "Give up waiting for a drive after this long.")
 
+(defconst my/drive--mac-p (eq system-type 'darwin))
+
 ;;; looking things up
 ;; ---------------------------------------------------------------------
+
+(defun my/drive-get (drive key)
+  "DRIVE's KEY, picking this OS's value when it is a per-OS alist."
+  (let ((v (plist-get drive key)))
+    (if (consp v) (alist-get system-type v) v)))
 
 (defun my/drive-for-path (path)
   "The drive PATH lives on, or nil.
@@ -45,18 +69,53 @@ Symlinks are followed (~/bine -> /media/veracrypt1/bine), which works
 while the drive is away too."
   (when path
     (let ((path (file-name-as-directory (file-truename (expand-file-name path)))))
-      (seq-find (lambda (drive) (string-prefix-p (plist-get drive :mount) path))
+      (seq-find (lambda (drive)
+                  (when-let ((mount (my/drive-get drive :mount)))
+                    ;; resolved too: on a mac /var and /tmp are links into /private
+                    (or (string-prefix-p mount path)
+                        (string-prefix-p (file-name-as-directory (file-truename mount)) path))))
                 my/drives))))
+
+(defun my/drive--mount-table ()
+  "Current mounts as text: one line per mount, mount point after the device."
+  (with-temp-buffer
+    (if my/drive--mac-p
+        ;; "/dev/disk4s1 on /Volumes/pub (msdos, local, ...)"
+        (ignore-errors (call-process "/sbin/mount" nil t nil))
+      ;; "/dev/sdb1 /run/media/me/pub vfat ..."
+      (ignore-errors (insert-file-contents "/proc/self/mounts")))
+    (buffer-string)))
 
 (defun my/drive-mounted-p (drive)
   "Non-nil when DRIVE's files are there (it is a mount point right now)."
-  (let ((mount (directory-file-name (plist-get drive :mount))))
-    (with-temp-buffer
-      (ignore-errors (insert-file-contents "/proc/self/mounts"))
-      (re-search-forward (concat "^[^ ]+ " (regexp-quote mount) " ") nil t))))
+  (when-let ((mount (my/drive-get drive :mount)))
+    (let ((mount (regexp-quote (directory-file-name mount))))
+      (string-match-p (if my/drive--mac-p
+                          (concat "^[^\n]* on " mount " (")
+                        (concat "^[^ \n]+ " mount " "))
+                      (my/drive--mount-table)))))
+
+(defun my/drive--diskutil-info (device)
+  "`diskutil info DEVICE' output, or nil when no such disk is attached."
+  (with-temp-buffer
+    (when (eq 0 (ignore-errors
+                  (call-process "/usr/sbin/diskutil" nil t nil "info" device)))
+      (buffer-string))))
 
 (defun my/drive-plugged-p (drive)
-  (file-exists-p (plist-get drive :device)))
+  (when-let ((device (my/drive-get drive :device)))
+    (if my/drive--mac-p
+        (and (my/drive--diskutil-info device) t)
+      (file-exists-p device))))
+
+(defun my/drive--device-node (drive)
+  "The /dev node for DRIVE right now (macOS resolves the UUID)."
+  (let ((device (my/drive-get drive :device)))
+    (if (not my/drive--mac-p)
+        device
+      (when-let ((info (my/drive--diskutil-info device)))
+        (and (string-match "Device Node: +\\(/dev/[^ \n]+\\)" info)
+             (match-string 1 info))))))
 
 (defun my/drive-path-available-p (path)
   "Non-nil if PATH isn't on a drive, or its drive is mounted."
@@ -80,32 +139,47 @@ while the drive is away too."
     (message nil)
     result))
 
-(defun my/drive--mount-udisks (drive)
-  (call-process "udisksctl" nil nil nil "mount" "--no-user-interaction"
-                "-b" (plist-get drive :device))
-  (or (my/drive-mounted-p drive)
-      ;; may need a polkit password: let it ask this time
-      (progn (call-process "udisksctl" nil nil nil "mount" "-b" (plist-get drive :device))
-             (my/drive-mounted-p drive))))
+(defun my/drive--mount-plain (drive)
+  "Mount a plain (unencrypted) DRIVE.  Non-nil when it ends up mounted."
+  (let ((device (my/drive-get drive :device)))
+    (if my/drive--mac-p
+        ;; mounts at /Volumes/<volume name>; no password for removable disks
+        (call-process "/usr/sbin/diskutil" nil nil nil "mount" device)
+      (call-process "udisksctl" nil nil nil "mount" "--no-user-interaction"
+                    "-b" device)
+      (unless (my/drive-mounted-p drive)
+        ;; may need a polkit password: let it ask this time
+        (call-process "udisksctl" nil nil nil "mount" "-b" device)))
+    (my/drive-mounted-p drive)))
+
+(defun my/drive--veracrypt-program ()
+  "The VeraCrypt executable, or nil."
+  (or (executable-find "veracrypt")
+      (and my/drive--mac-p
+           (let ((app "/Applications/VeraCrypt.app/Contents/MacOS/VeraCrypt"))
+             (and (file-executable-p app) app)))))
 
 (defun my/drive--unlock-veracrypt (drive why)
   "Ask VeraCrypt to unlock DRIVE (it shows its own password window)."
-  (unless (executable-find "veracrypt")
-    (user-error "VeraCrypt isn't installed"))
-  (let* ((gave-up nil)
-         (proc (make-process
-                :name "veracrypt-mount" :noquery t
-                :buffer (generate-new-buffer " *veracrypt*")
-                :command (list "veracrypt" (plist-get drive :device)
-                               (directory-file-name (plist-get drive :mount)))
-                :sentinel (lambda (proc _event)
-                            (when (memq (process-status proc) '(exit signal))
-                              (unless (zerop (process-exit-status proc))
-                                (setq gave-up t))
-                              (kill-buffer (process-buffer proc)))))))
-    (prog1 (my/drive--wait (format "Unlock %s in VeraCrypt%s…" (plist-get drive :title) why)
-                           (lambda () (or (my/drive-mounted-p drive) gave-up)))
-      (when (process-live-p proc) (ignore-errors (delete-process proc))))))
+  (let ((program (or (my/drive--veracrypt-program)
+                     (user-error "VeraCrypt isn't installed")))
+        (node (or (my/drive--device-node drive)
+                  (user-error "Can't find the device for %s"
+                              (plist-get drive :title)))))
+    (let* ((gave-up nil)
+           (proc (make-process
+                  :name "veracrypt-mount" :noquery t
+                  :buffer (generate-new-buffer " *veracrypt*")
+                  :command (list program node
+                                 (directory-file-name (my/drive-get drive :mount)))
+                  :sentinel (lambda (proc _event)
+                              (when (memq (process-status proc) '(exit signal))
+                                (unless (zerop (process-exit-status proc))
+                                  (setq gave-up t))
+                                (kill-buffer (process-buffer proc)))))))
+      (prog1 (my/drive--wait (format "Unlock %s in VeraCrypt%s…" (plist-get drive :title) why)
+                             (lambda () (or (my/drive-mounted-p drive) gave-up)))
+        (when (process-live-p proc) (ignore-errors (delete-process proc)))))))
 
 (defun my/drive-ensure (drive &optional purpose)
   "Make DRIVE's files available, asking for it if needed.
@@ -118,15 +192,15 @@ non-nil when the drive is mounted, nil if you skipped it."
            (not (my/drive--wait (format "Plug in %s%s…" (plist-get drive :title) why)
                                 (lambda () (my/drive-plugged-p drive)))))
       nil)
-     ;; plugged in now: give the system a moment to settle, then mount
+     ;; plugged in now: the OS may have automounted it already
      ((my/drive-mounted-p drive) t)
      ((eq (plist-get drive :how) 'veracrypt)
       (and (my/drive--unlock-veracrypt drive why)
            (my/drive-mounted-p drive)))
      (t
       (message "Mounting %s…" (plist-get drive :title))
-      (or (my/drive--mount-udisks drive)
-          ;; udisks may race with the desktop's automounter: wait a little
+      (or (my/drive--mount-plain drive)
+          ;; may race with the desktop's / Finder's automounter: wait a little
           (my/drive--wait (format "Mounting %s…" (plist-get drive :title))
                           (lambda () (my/drive-mounted-p drive))))))))
 
@@ -252,7 +326,7 @@ it isn't plugged in.  VERACRYPT puts partitions with no filesystem first."
 
 (defun my/drive-status (drive)
   "DRIVE's state in words."
-  (cond ((my/drive-mounted-p drive) (format "open at %s" (abbreviate-file-name (plist-get drive :mount))))
+  (cond ((my/drive-mounted-p drive) (format "open at %s" (abbreviate-file-name (my/drive-get drive :mount))))
         ((my/drive-plugged-p drive) (if (eq (plist-get drive :how) 'veracrypt)
                                         "plugged in, locked" "plugged in, not mounted"))
         (t "not plugged in")))
