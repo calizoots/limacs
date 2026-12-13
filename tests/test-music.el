@@ -368,4 +368,148 @@
               (should (> (window-start w) 1))))
         (kill-buffer my/music-lyrics-buffer)))))
 
+(ert-deftest music/discord-shows-title-and-artist-with-placeholders ()
+  (require 'emms)
+  (cl-letf (((symbol-function 'my/music--presence-cover-url)
+             (lambda (_) "https://i.ibb.co/a/zz.jpg")))
+    (let ((track (emms-track 'file "/m/a.mp3"))
+          (emms-player-paused-p nil)
+          (emms-playing-time 30)
+          (get (lambda (key alist) (alist-get key alist nil nil #'equal))))
+      (emms-track-set track 'info-title "rehab")
+      (emms-track-set track 'info-artist "suckrball")
+      (emms-track-set track 'info-playing-time 200)
+      (let* ((activity (my/music--presence-activity track))
+             (times (funcall get "timestamps" activity))
+             (assets (funcall get "assets" activity)))
+        ;; "Listening to rehab" (under the code status): the title on
+        ;; top, the artist, nothing under
+        (should (eql (funcall get "type" activity) 2))
+        (should (eql (funcall get "status_display_type" activity) 2))
+        (should (equal (funcall get "details" activity) "rehab"))
+        (should (equal (funcall get "state" activity) "suckrball"))
+        (should-not (assoc "large_text" assets))
+        (should (equal (funcall get "large_image" assets) "https://i.ibb.co/a/zz.jpg"))
+        ;; started 30 seconds ago, ends at 200: the time bar
+        (should (<= (abs (- (funcall get "start" times) (- (truncate (float-time)) 30))) 1))
+        (should (eql (- (funcall get "end" times) (funcall get "start" times)) 200)))
+      ;; no tags: placeholders; paused: says so, no clock
+      (let* ((bare (emms-track 'file "/m/b.mp3"))
+             (emms-player-paused-p t)
+             (activity (my/music--presence-activity bare)))
+        (should (equal (funcall get "details" activity) my/music-presence-unknown-title))
+        (should (equal (funcall get "state" activity)
+                       (concat "Paused · " my/music-presence-unknown-artist)))
+        (should-not (assoc "timestamps" activity))))))
+
+(ert-deftest music/discord-covers-read-each-hosts-reply ()
+  (should (equal (my/music--presence-parse
+                  'imgur "{\"data\":{\"link\":\"https://i.imgur.com/x.jpg\",\"deletehash\":\"d1\"},\"success\":true}")
+                 '(:url "https://i.imgur.com/x.jpg" :delete "d1")))
+  (should-not (my/music--presence-parse 'imgur "{\"data\":{\"error\":\"nope\"},\"success\":false}"))
+  (should-not (my/music--presence-parse 'imgur "<html>"))
+  (should (equal (my/music--presence-parse
+                  'imgbb "{\"data\":{\"id\":\"a\",\"url\":\"https://i.ibb.co/a/c.jpg\",\"delete_url\":\"https://ibb.co/a/d\"},\"success\":true}")
+                 '(:url "https://i.ibb.co/a/c.jpg" :delete "https://ibb.co/a/d")))
+  (should-not (my/music--presence-parse 'imgbb "{\"status_code\":400,\"error\":{\"message\":\"Invalid API v1 key.\"}}"))
+  ;; no key: the host is skipped, never asked without one
+  (cl-letf (((symbol-function 'my/music--secret) (lambda (&rest _) nil)))
+    (should-not (my/music--presence-upload-command 'imgbb "/c.jpg"))
+    (should-not (my/music--presence-upload-command 'imgur "/c.jpg")))
+  ;; with one, it goes in on stdin, not the command line
+  (cl-letf (((symbol-function 'my/music--secret) (lambda (&rest _) "SECRETID")))
+    (dolist (host '(imgbb imgur))
+      (let ((command (my/music--presence-upload-command host "/c.jpg")))
+        (should-not (seq-some (lambda (arg) (string-search "SECRETID" arg)) (car command)))
+        (should (string-search "SECRETID" (cdr command)))))))
+
+(ert-deftest music/covers-are-uploaded-as-plain-jpegs ()
+  (skip-unless (executable-find "ffmpeg"))
+  (my-test-with-dir dir
+    (let ((odd (expand-file-name "odd.jpg" dir))
+          (head (lambda (file)
+                  (with-temp-buffer
+                    (set-buffer-multibyte nil)
+                    (insert-file-contents-literally file nil 0 12)
+                    (buffer-string)))))
+      ;; like some covers were: 4:4:4, no JFIF header
+      (call-process "ffmpeg" nil nil nil "-v" "quiet" "-y" "-f" "lavfi" "-i" "color=red:s=64x64"
+                    "-frames:v" "1" "-vf" "format=yuvj444p,setsar=0" odd)
+      (should-not (string-search "JFIF" (funcall head odd)))
+      (let ((plain (my/music--presence-plain-jpeg odd)))
+        (should-not (equal plain odd))
+        (should (string-search "JFIF" (funcall head plain)))
+        (with-temp-buffer
+          (call-process "ffprobe" nil t nil "-v" "error" "-show_entries" "stream=pix_fmt"
+                        "-of" "csv=p=0" plain)
+          (should (equal (string-trim (buffer-string)) "yuvj420p")))
+        ;; made once
+        (should (equal (my/music--presence-plain-jpeg odd) plain))))))
+
+(ert-deftest music/a-cover-goes-to-the-backup-when-the-first-host-fails-and-is-remembered ()
+  (require 'emms)
+  (let* ((drive (make-temp-file "pretend-pub-drive-" t))
+         ;; never the real drive or state
+         (my/music-directory (file-name-as-directory drive))
+         (my/music-state-directory (file-name-as-directory (make-temp-file "pc-state-" t)))
+         (my/music--presence-urls nil)
+         (my/music--presence-uploading (make-hash-table :test #'equal))
+         (my/music-presence-host 'imgbb)
+         (cover (expand-file-name "cover-test.jpg" my/music-state-directory))
+         (uploaded nil)
+         (my/music-cover-uploaded-hook (list (lambda () (setq uploaded t))))
+         (url "https://i.imgur.com/zz.jpg")
+         (sent nil))
+    (with-temp-file cover (insert "jpeg"))
+    ;; put on catbox before (Discord won't fetch from there): uploaded again
+    (with-temp-file (expand-file-name ".limacs-covers.eld" drive)
+      (prin1 '(("suckrball — pain" :url "https://files.catbox.moe/old.jpg" :host catbox))
+             (current-buffer)))
+    (cl-letf (((symbol-function 'my/music--cover) (lambda (_) cover))
+              ((symbol-function 'my/music--presence-upload-command)
+               (lambda (host _file)
+                 (push host sent)
+                 (pcase host
+                   ('imgbb (cons '("sh" "-c" "echo '{\"success\":false}'") nil))
+                   ('imgur (cons '("sh" "-c" "echo '{\"data\":{\"link\":\"https://i.imgur.com/zz.jpg\"}}'")
+                                 nil))))))
+      (let ((track (emms-track 'file (expand-file-name "suckrball/rehab.mp3" drive)))
+            (other (emms-track 'file (expand-file-name "suckrball/other.mp3" drive))))
+        (dolist (tr (list track other))
+          (emms-track-set tr 'info-artist "suckrball")
+          (emms-track-set tr 'info-album "pain"))
+        ;; nothing yet (the catbox one doesn't count): no picture while it uploads
+        (should-not (my/music--presence-cover-url track))
+        (let ((deadline (+ (float-time) 5)))
+          (while (and (not (eq (plist-get (gethash "suckrball — pain" (my/music--presence-urls)) :host)
+                               'imgur))
+                      (< (float-time) deadline))
+            (accept-process-output nil 0.05)))
+        (should (equal (reverse sent) '(imgbb imgur)))
+        (should (equal (my/music--presence-cover-url track) url))
+        ;; the old catbox address is kept with it
+        (should (equal (plist-get (plist-get (gethash "suckrball — pain" (my/music--presence-urls)) :was)
+                                  :url)
+                       "https://files.catbox.moe/old.jpg"))
+        ;; the status is told, to show it
+        (should uploaded)
+        ;; the album's other songs use it too
+        (setq sent nil)
+        (should (equal (my/music--presence-cover-url other) url))
+        (should-not sent)
+        ;; the list is on the drive and here
+        (should (file-exists-p (expand-file-name ".limacs-covers.eld" drive)))
+        (should (file-exists-p (expand-file-name "presence-covers.eld" my/music-state-directory)))
+        ;; another computer with the same drive: nothing of its own, no upload
+        (let ((my/music-state-directory (file-name-as-directory (make-temp-file "mac-state-" t)))
+              (my/music--presence-urls nil))
+          (should (equal (my/music--presence-cover-url track) url))
+          (should-not sent))))
+    (delete-directory drive t)
+    (delete-directory my/music-state-directory t)
+    ;; a YouTube song uses its thumbnail as it is
+    (should (string-prefix-p "https://i.ytimg.com/vi/dQw4w9WgXcQ/"
+                             (my/music--presence-cover-url
+                              (emms-track 'url "https://www.youtube.com/watch?v=dQw4w9WgXcQ"))))))
+
 ;;; test-music.el ends here

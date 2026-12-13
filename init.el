@@ -8,7 +8,10 @@
 (load (expand-file-name "lisp/load-paths" user-emacs-directory) nil t)
 (my/load-path-setup user-emacs-directory)
 
-;;(require 'presence)
+;; Discord status for code (M-x presence-mode); presence.el finds its own
+;; folder from buffer-file-name, which a plain require leaves nil
+(let ((buffer-file-name (locate-library "presence")))
+  (require 'presence))
 (require 'packages)
 
 ;; keybinds
@@ -73,6 +76,8 @@
 (require 'my-claude-follow)
 (require 'my-yt-dlp)
 (require 'my-music)
+(require 'my-music-discord)
+(require 'my-presence)
 (require 'my-easyeffects)
 (require 'my-airpods)
 (require 'my-mail)

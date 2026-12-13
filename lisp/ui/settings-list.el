@@ -849,6 +849,22 @@
 ;;; music
 ;; ---------------------------------------------------------------------
 
+(my/defsetting 'music-discord
+  :section "Music" :title "Show it on Discord" :type 'toggle
+  :doc "What's playing, as a Discord status of its own: \"Listening to\" the title, the artist, the cover."
+  :default nil
+  :var 'my/music-discord-mode
+  :set (lambda (on)
+         (when (and (fboundp 'my/music-discord-mode)
+                    (not (eq (and on t) (and (bound-and-true-p my/music-discord-mode) t))))
+           (my/music-discord-mode (if on 1 -1)))))
+
+(my/defsetting 'music-presence-host
+  :section "Music" :title "Discord covers go to" :type 'choice
+  :doc "Where song covers are uploaded for your Discord status; the other is the backup."
+  :choices '(("ImgBB" . imgbb) ("Imgur (not in the UK)" . imgur))
+  :var 'my/music-presence-host :default 'imgbb)
+
 (my/defsetting 'music-line-highlight
   :section "Music" :title "Colour the line you're on" :type 'toggle
   :doc "Off: no colour band on the selected line (the cursor stays)."

@@ -770,7 +770,9 @@ file is named and tagged with those instead of the uploader's."
               :name "music-cover" :noquery t :buffer nil
               :command (list "ffmpeg" "-v" "quiet" "-y" "-i" source "-map" "0:v:0"
                              "-frames:v" "1"
-                             "-vf" "crop='min(iw,ih)':'min(iw,ih)',scale=256:256"
+                             ;; a plain JPEG (JFIF header, 4:2:0) that every
+                             ;; viewer takes, Discord's included
+                             "-vf" "crop='min(iw,ih)':'min(iw,ih)',scale=256:256,setsar=1,format=yuvj420p"
                              file)
               :sentinel (lambda (proc _)
                           (unless (process-live-p proc)
@@ -3813,6 +3815,265 @@ the last command it was given."
                                              ((plist-get data :position) "♪ paused: ")
                                              (t "♪ stopped: "))
                                        title)))))
+
+;;; Discord: what the music status shows
+;; ---------------------------------------------------------------------
+;; The song's title and artist from its tags (placeholders when a tag is
+;; missing), how far in it is, and its cover.  my-music-discord.el sends
+;; it, as a status of its own beside the code one.
+;;
+;; Discord only shows pictures from the web, so each cover is uploaded
+;; once (ImgBB, or Imgur as the backup) and its address remembered.
+;; Songs from a YouTube link use their thumbnail as it is.  Until a cover
+;; is up, or for a song without one, there's no picture.
+;;
+;; Not catbox.moe: Discord's image proxy won't fetch from it (2026-12).
+;; Covers already put there stay in the list but are skipped.
+;;
+;; Each host needs a key, kept in the system keyring (never in the config):
+;;   ImgBB (free account, https://api.imgbb.com):
+;;     Linux:  secret-tool store --label="ImgBB" service imgbb account api-key
+;;     mac:    security add-generic-password -s imgbb -a api-key -w
+;;   Imgur (blocked in the UK; https://api.imgur.com/oauth2/addclient):
+;;     Linux:  secret-tool store --label="Imgur" service imgur account client-id
+;;     mac:    security add-generic-password -s imgur -a client-id -w
+;; A host without a key is skipped.
+
+(defvar my/music-presence-host 'imgbb
+  "Where covers go first: `imgbb' or `imgur'.  The other is the backup.")
+
+(defconst my/music--presence-dead-hosts '(catbox)
+  "Hosts Discord won't fetch from: their covers are uploaded again elsewhere.")
+
+(defvar my/music-presence-unknown-title "Untitled"
+  "Shown in Discord for a song with no title tag.")
+
+(defvar my/music-presence-unknown-artist "Unknown artist"
+  "Shown in Discord for a song with no artist tag.")
+
+(defvar my/music-presence-retry 600
+  "Seconds before trying again to upload a cover that failed on every host.")
+
+(defvar my/music-cover-uploaded-hook nil
+  "Run after a song's cover went up, so the status can show it.")
+
+(defun my/music--presence-track ()
+  "The track playing (or paused), if any."
+  (and (bound-and-true-p emms-player-playing-p)
+       (emms-playlist-current-selected-track)))
+
+(defun my/music--presence-text (text)
+  "TEXT as Discord takes it: 2 to 128 characters."
+  (truncate-string-to-width (string-pad text 2) 128))
+
+(defun my/music--presence-tag (track name unknown)
+  (let ((value (emms-track-get track name)))
+    (if (and (stringp value) (not (string-blank-p value)))
+        (string-trim value)
+      unknown)))
+
+(defvar my/music-presence-type 2
+  "How Discord labels the music: 2 \"Listening to\", 0 \"Playing\".
+Discord sorts Playing above everything: with 2 the code status is on top
+and the music under it; with 0 the music goes above.")
+
+(defun my/music--presence-activity (track)
+  "The Discord activity for TRACK: title, artist, time bar, cover.
+The title is also what \"Listening to\" names.  While paused there's no
+clock, and the artist line says so."
+  (let* ((title (my/music--presence-tag track 'info-title my/music-presence-unknown-title))
+         (artist (my/music--presence-tag track 'info-artist my/music-presence-unknown-artist))
+         (paused (bound-and-true-p emms-player-paused-p))
+         (elapsed (truncate (or (bound-and-true-p emms-playing-time) 0)))
+         (length (emms-track-get track 'info-playing-time))
+         (start (- (truncate (float-time)) elapsed))
+         (cover (my/music--presence-cover-url track)))
+    `(("type" . ,my/music-presence-type)
+      ("status_display_type" . 2)       ; "Listening to <title>", not the app's name
+      ("details" . ,(my/music--presence-text title))
+      ("state" . ,(my/music--presence-text (if paused (concat "Paused · " artist) artist)))
+      ,@(unless paused
+          ;; start and end: Discord draws the time bar
+          `(("timestamps" ("start" . ,start)
+             ,@(when (and (numberp length) (> length elapsed))
+                 `(("end" . ,(+ start (truncate length))))))))
+      ,@(when cover
+          `(("assets" ("large_image" . ,cover)))))))
+
+;; the cover, on the web
+
+(defun my/music--secret (service account)
+  "SERVICE's secret for ACCOUNT from the system keyring, or nil."
+  (ignore-errors
+    (with-temp-buffer
+      (when (zerop (if (eq system-type 'darwin)
+                       (call-process "security" nil t nil "find-generic-password"
+                                     "-s" service "-a" account "-w")
+                     (call-process "secret-tool" nil t nil "lookup"
+                                   "service" service "account" account)))
+        (let ((secret (string-trim (buffer-string))))
+          (unless (string-empty-p secret) secret))))))
+
+;; The list of uploaded covers is kept on the music drive, next to the
+;; library, so every computer that plugs it in uses the same addresses;
+;; a copy stays here for when the drive isn't in.  Covers are known by
+;; artist + album (or the song's place in the library), which is the
+;; same everywhere, so nothing is uploaded twice.
+
+(defvar my/music--presence-urls nil
+  "Cover key -> (:url URL :host HOST :delete HASH), as in the files.")
+
+(defun my/music--presence-urls-files ()
+  "Where the list is kept: on the drive (if it's in), and here."
+  (delq nil (list (and (file-directory-p my/music-directory)
+                       (expand-file-name ".limacs-covers.eld" my/music-directory))
+                  (expand-file-name "presence-covers.eld" my/music-state-directory))))
+
+(defun my/music--presence-urls ()
+  (or my/music--presence-urls
+      (setq my/music--presence-urls
+            (let ((table (make-hash-table :test #'equal)))
+              (dolist (file (my/music--presence-urls-files))
+                (when (file-exists-p file)
+                  (dolist (entry (ignore-errors
+                                   (with-temp-buffer (insert-file-contents file)
+                                                     (read (current-buffer)))))
+                    (unless (gethash (car entry) table)
+                      (puthash (car entry) (cdr entry) table)))))
+              table))))
+
+(defun my/music--presence-save-urls ()
+  "Write the list everywhere it's kept, merged with what's there already
+(another computer may have added to the drive's)."
+  (let ((mine (my/music--presence-urls)))
+    (setq my/music--presence-urls nil)
+    (let ((merged (my/music--presence-urls))
+          entries)
+      (maphash (lambda (k v) (puthash k v merged)) mine)
+      (maphash (lambda (k v) (push (cons k v) entries)) merged)
+      (setq entries (sort entries (lambda (a b) (string< (car a) (car b)))))
+      (dolist (file (my/music--presence-urls-files))
+        (ignore-errors
+          (make-directory (file-name-directory file) t)
+          (with-temp-file file
+            (insert ";; covers uploaded for Discord: artist + album -> address\n")
+            (prin1 entries (current-buffer)))))
+      (setq my/music--presence-urls merged))))
+
+(defun my/music--presence-key (track)
+  "What TRACK's cover is known by: the same on every computer."
+  (let ((artist (emms-track-get track 'info-artist))
+        (album (emms-track-get track 'info-album))
+        (file (emms-track-name track)))
+    (if (and (stringp artist) (stringp album)
+             (not (string-blank-p artist)) (not (string-blank-p album)))
+        (format "%s — %s" (string-trim artist) (string-trim album))
+      (let ((root (file-name-as-directory (expand-file-name my/music-directory))))
+        (if (string-prefix-p root (expand-file-name file))
+            (substring (expand-file-name file) (length root))
+          (file-name-nondirectory file))))))
+
+(defun my/music--presence-hosts ()
+  (if (eq my/music-presence-host 'imgur) '(imgur imgbb) '(imgbb imgur)))
+
+(defun my/music--presence-upload-command (host file)
+  "(COMMAND . INPUT) uploading FILE to HOST with curl, or nil if HOST can't be used.
+Keys go in on stdin, so they never show in the process list."
+  (pcase host
+    ('imgbb
+     (when-let ((key (my/music--secret "imgbb" "api-key")))
+       (cons (list "curl" "-s" "--max-time" "30" "-K" "-" "-F" (concat "image=@" file))
+             (format "url = \"https://api.imgbb.com/1/upload?key=%s\"\n" key))))
+    ('imgur
+     (when-let ((id (my/music--secret "imgur" "client-id")))
+       (cons (list "curl" "-s" "--max-time" "30" "-K" "-"
+                   "-F" (concat "image=@" file) "https://api.imgur.com/3/image")
+             (format "header = \"Authorization: Client-ID %s\"\n" id))))))
+
+(defun my/music--presence-parse (host output)
+  "(:url URL [:delete WHAT]) from HOST's reply OUTPUT, or nil."
+  (ignore-errors
+    (let* ((data (alist-get 'data (json-parse-string output :object-type 'alist)))
+           (url (alist-get (if (eq host 'imgur) 'link 'url) data)))
+      (when (and (stringp url) (string-prefix-p "https://" url))
+        (list :url url
+              :delete (alist-get (if (eq host 'imgur) 'deletehash 'delete_url) data))))))
+
+(defvar my/music--presence-uploading (make-hash-table :test #'equal)
+  "Cover key -> t while its cover uploads, or the time every host failed.")
+
+(defun my/music--presence-upload (key file hosts)
+  "Upload FILE (the cover known as KEY) to the first of HOSTS that takes it."
+  (let ((command (and hosts (my/music--presence-upload-command (car hosts) file))))
+    (cond
+     ((null hosts)
+      (puthash key (float-time) my/music--presence-uploading))
+     ((null command)
+      (my/music--presence-upload key file (cdr hosts)))
+     (t
+      (let* ((host (car hosts))
+             (process
+              (make-process
+               :name "music-cover-upload" :noquery t :connection-type 'pipe
+               :buffer (generate-new-buffer " *music-cover-upload*")
+               :command (car command)
+               :sentinel
+               (lambda (proc _)
+                 (unless (process-live-p proc)
+                   (let ((got (my/music--presence-parse
+                               host (with-current-buffer (process-buffer proc) (buffer-string)))))
+                     (kill-buffer (process-buffer proc))
+                     (if (not got)
+                         (my/music--presence-upload key file (cdr hosts))
+                       (remhash key my/music--presence-uploading)
+                       ;; a cover that was on a dead host keeps that address too
+                       (let ((was (gethash key (my/music--presence-urls))))
+                         (puthash key (append got (list :host host) (and was (list :was was)))
+                                  (my/music--presence-urls)))
+                       (my/music--presence-save-urls)
+                       (run-hooks 'my/music-cover-uploaded-hook))))))))
+        (when (cdr command) (process-send-string process (cdr command)))
+        (process-send-eof process))))))
+
+(defun my/music--presence-plain-jpeg (file)
+  "A copy of cover FILE as a plain JPEG (JFIF header, 4:2:0), or FILE itself.
+Covers made before that was the rule lack the header, and Discord
+showed some of them and not others."
+  (let ((plain (concat (file-name-sans-extension file) "-plain.jpg")))
+    (cond ((file-exists-p plain) plain)
+          ((and (executable-find "ffmpeg")
+                (eq 0 (call-process "ffmpeg" nil nil nil "-v" "quiet" "-y" "-i" file
+                                    "-frames:v" "1" "-vf" "setsar=1,format=yuvj420p" plain))
+                (file-exists-p plain))
+           plain)
+          (t file))))
+
+(defun my/music--presence-cover-url (track)
+  "A web address of TRACK's cover, or nil while there's none (yet).
+Starts the upload the first time a cover is seen."
+  (let ((source (my/music--cover-source track)))
+    (if (and source (string-prefix-p "https://" source))
+        source
+      (let ((key (my/music--presence-key track)))
+        (or (let ((known (gethash key (my/music--presence-urls))))
+              (unless (memq (plist-get known :host) my/music--presence-dead-hosts)
+                (plist-get known :url)))
+            ;; not up yet: upload it once its cover is out of the mp3
+            (when-let ((file (my/music--cover track)))
+              (let ((busy (gethash key my/music--presence-uploading)))
+                (when (or (null busy)
+                          (and (numberp busy) (> (- (float-time) busy) my/music-presence-retry)))
+                  (puthash key t my/music--presence-uploading)
+                  (my/music--presence-upload key (my/music--presence-plain-jpeg file)
+                                             (my/music--presence-hosts))))
+              nil))))))
+
+;; the code status (emacs-presence) keeps the last code file while you're
+;; on the music page, rather than showing "*Music*"
+(defvar presence-boring-buffers-regexp-list)
+(with-eval-after-load 'presence
+  (add-to-list 'presence-boring-buffers-regexp-list
+               (concat "\\`" (regexp-quote my/music-page-buffer) "\\'")))
 
 (provide 'my-music)
 
