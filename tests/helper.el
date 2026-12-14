@@ -38,6 +38,8 @@
       emms-cache-file (expand-file-name "emms/cache" my-test-sandbox)
       emms-player-mpv-ipc-socket (expand-file-name "emms/mpv-ipc.sock" my-test-sandbox)
       my/music-state-directory (expand-file-name "music/" my-test-sandbox)
+      ;; a pretend music drive (playlists and covers live on it)
+      my/music-directory (file-name-as-directory (expand-file-name "Music" my-test-sandbox))
       ;; the AirPods case's last battery
       my/airpods-case-file (expand-file-name "airpods-case.eld" my-test-sandbox)
       my/airpods-debug-log (expand-file-name "airpods-debug.log" my-test-sandbox)

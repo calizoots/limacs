@@ -80,7 +80,6 @@
 ;; emms variables this file let-binds before emms is loaded; declaring them
 ;; keeps those bindings dynamic
 (defvar emms-track-initialize-functions)
-(defvar emms-source-playlist-ask-before-overwrite)
 
 (defvar my/music-directory "/run/media/lim3r/pub/Music/"
   "Root of the music collection.")
@@ -523,10 +522,31 @@ Each output shows once (mpv lists it under pipewire, pulse and alsa)."
 ;;; playlists
 ;; ---------------------------------------------------------------------
 
+;; playlists live on the music drive, in Playlists/, so every computer that
+;; plugs it in sees them; songs are written relative to the playlist
+;; (../karma.mp3), which works wherever the drive is mounted and in other
+;; players too.  Without the drive they fall back to this computer's own.
+
 (defun my/music--playlists-dir ()
-  (let ((dir (expand-file-name "playlists/" my/music-state-directory)))
+  (let ((dir (if (file-directory-p my/music-directory)
+                 (my/music--playlists-move-to-drive)
+               (expand-file-name "playlists/" my/music-state-directory))))
     (make-directory dir t)
     dir))
+
+(defun my/music--playlists-move-to-drive ()
+  "The drive's playlist folder, after moving this computer's own onto it.
+A playlist the drive already has under that name stays put here."
+  (let ((drive (expand-file-name "Playlists/" my/music-directory))
+        (local (expand-file-name "playlists/" my/music-state-directory)))
+    (when (file-directory-p local)
+      (dolist (file (directory-files local t "\\.m3u\\'"))
+        (let ((there (expand-file-name (file-name-nondirectory file) drive)))
+          (unless (file-exists-p there)
+            (my/music--write-playlist there (my/music--playlist-tracks file))
+            (delete-file file)
+            (message "Moved playlist %s to the music drive" (file-name-base file))))))
+    drive))
 
 (defun my/music--playlists ()
   (directory-files (my/music--playlists-dir) t "\\.m3u\\'"))
@@ -547,9 +567,7 @@ Each output shows once (mpv lists it under pipewire, pulse and alsa)."
     (when (and (file-exists-p file)
                (not (y-or-n-p (format "Playlist %s exists, replace it? " name))))
       (user-error "Not saved"))
-    (with-current-buffer (my/music--queue-buffer)
-      (let ((emms-source-playlist-ask-before-overwrite nil))
-        (emms-playlist-save 'm3u file)))
+    (my/music--write-playlist file (mapcar (lambda (item) (nth 1 item)) (my/music--queue-items)))
     (message "Saved playlist %s" name)
     (my/music-page-refresh)))
 
@@ -559,8 +577,10 @@ Each output shows once (mpv lists it under pipewire, pulse and alsa)."
   ;; local tracks need the drive; links work without it
   (ignore-errors (my/music-ensure-mounted))
   (emms-stop)
-  (with-current-emms-playlist (emms-playlist-clear))
-  (emms-add-m3u-playlist file)
+  (with-current-emms-playlist
+    (emms-playlist-clear)
+    (dolist (track (my/music--playlist-tracks file))
+      (emms-playlist-insert-track track)))
   (dolist (item (my/music--queue-items))
     (when (and (my/music--url-p (nth 1 item))
                (not (emms-track-get (nth 1 item) 'info-title)))
@@ -2276,21 +2296,35 @@ Links are downloaded, and other formats (webp, gif, …) converted to jpeg."
   "Marked tracks (a hash table keyed on the track object).")
 
 (defun my/music--playlist-tracks (file)
-  "Tracks of playlist FILE, in order."
-  (with-temp-buffer
-    (insert-file-contents file)
-    (let (tracks)
-      (dolist (line (split-string (buffer-string) "\n" t))
-        (unless (string-prefix-p "#" line)
-          (push (emms-track (if (string-match-p "\\`https?://" line) 'url 'file) line)
-                tracks)))
-      (nreverse tracks))))
+  "Tracks of playlist FILE, in order.
+Songs written relative to the playlist are found from where it is."
+  (let ((dir (file-name-directory (expand-file-name file))))
+    (with-temp-buffer
+      (insert-file-contents file)
+      (let (tracks)
+        (dolist (line (split-string (buffer-string) "[\r\n]+" t))
+          (unless (string-prefix-p "#" line)
+            (push (if (string-match-p "\\`https?://" line)
+                      (emms-track 'url line)
+                    (emms-track 'file (expand-file-name line dir)))
+                  tracks)))
+        (nreverse tracks)))))
 
 (defun my/music--write-playlist (file tracks)
-  (make-directory (file-name-directory file) t)
-  (with-temp-file file
-    (dolist (track tracks)
-      (insert (emms-track-name track) "\n"))))
+  "Write TRACKS to playlist FILE.
+Songs in the music folder are written relative to FILE, the rest as they are."
+  (let ((dir (file-name-directory (expand-file-name file)))
+        (music (expand-file-name my/music-directory)))
+    (make-directory dir t)
+    (with-temp-file file
+      (dolist (track tracks)
+        (let ((name (emms-track-name track)))
+          (insert (if (and (eq (emms-track-type track) 'file)
+                           (string-prefix-p music (expand-file-name name))
+                           (string-prefix-p music dir))
+                      (file-relative-name name dir)
+                    name)
+                  "\n"))))))
 
 (defun my/music--artist (track)
   (or (emms-track-get track 'info-artist) "Unknown artist"))

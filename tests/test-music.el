@@ -512,4 +512,48 @@
                              (my/music--presence-cover-url
                               (emms-track 'url "https://www.youtube.com/watch?v=dQw4w9WgXcQ"))))))
 
+(ert-deftest music/playlists-live-on-the-drive-and-work-wherever-it-mounts ()
+  (require 'emms)
+  (let* ((drive (make-temp-file "pretend-pub-drive-" t))
+         ;; never the real drive or state
+         (my/music-directory (file-name-as-directory drive))
+         (my/music-state-directory (file-name-as-directory (make-temp-file "pc-state-" t)))
+         (song (expand-file-name "karma.mp3" drive))
+         (deep (expand-file-name "sade/ivy.mp3" drive))
+         (link "https://www.youtube.com/watch?v=dQw4w9WgXcQ")
+         (local (expand-file-name "playlists/104lim.m3u" my/music-state-directory)))
+    (unwind-protect
+        (progn
+          ;; one saved the old way: on this computer, full paths
+          (make-directory (file-name-directory local) t)
+          (with-temp-file local (insert song "\n" deep "\n/elsewhere/x.mp3\n" link "\n"))
+          ;; the drive is in: it moves there, written relative to itself
+          (let ((dir (cl-letf (((symbol-function 'message) #'ignore))
+                       (my/music--playlists-dir))))
+            (should (equal dir (expand-file-name "Playlists/" drive)))
+            (should-not (file-exists-p local))
+            (should (equal (mapcar #'file-name-nondirectory (my/music--playlists)) '("104lim.m3u")))
+            (should (equal (with-temp-buffer
+                             (insert-file-contents (expand-file-name "104lim.m3u" dir))
+                             (buffer-string))
+                           (concat "../karma.mp3\n../sade/ivy.mp3\n/elsewhere/x.mp3\n" link "\n"))))
+          ;; another computer mounts the drive somewhere else: same songs
+          (let* ((moved (make-temp-file "mounted-elsewhere-" t))
+                 (my/music-directory (file-name-as-directory moved)))
+            (copy-directory (expand-file-name "Playlists" drive)
+                            (expand-file-name "Playlists" moved))
+            (should (equal (mapcar #'emms-track-name
+                                   (my/music--playlist-tracks
+                                    (expand-file-name "Playlists/104lim.m3u" moved)))
+                           (list (expand-file-name "karma.mp3" moved)
+                                 (expand-file-name "sade/ivy.mp3" moved)
+                                 "/elsewhere/x.mp3" link)))
+            (delete-directory moved t))
+          ;; no drive: this computer's own folder
+          (let ((my/music-directory (file-name-as-directory (expand-file-name "gone" drive))))
+            (should (equal (my/music--playlists-dir)
+                           (expand-file-name "playlists/" my/music-state-directory)))))
+      (delete-directory drive t)
+      (delete-directory my/music-state-directory t))))
+
 ;;; test-music.el ends here
