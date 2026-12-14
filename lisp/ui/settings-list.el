@@ -859,6 +859,12 @@
                     (not (eq (and on t) (and (bound-and-true-p presence-mode) t))))
            (presence-mode (if on 1 -1)))))
 
+(my/defsetting 'code-discord-pressure
+  :section "Discord" :title "Say \"applying pressure\"" :type 'toggle
+  :doc "On: \"applying pressure on line 43\" / \"at init.el\".  Off: \"editing init.el\" / \"on line 43\"."
+  :default t
+  :var 'my/presence-pressure)
+
 (my/defsetting 'music-discord
   :section "Discord" :title "Show your music" :type 'toggle
   :doc "What's playing, as a status of its own: \"Listening to\" the title, the artist, the cover."

@@ -14,18 +14,39 @@
 (defvar presence-display-elapsed)
 (declare-function presence--buffer-boring-p "presence")
 
+(defvar my/presence-pressure t
+  "Non-nil: \"applying pressure on line N\" / \"at file\".
+nil: plainer, \"editing file\" / \"on line N\".")
+
+(defvar presence--last-known-buffer-name)
+(declare-function my/settings-set "settings-page")
+
+(defun my/discord-toggle-pressure ()
+  "Switch the code status between \"applying pressure\" and plain wording.
+Remembered, like the switch in Settings › Discord."
+  (interactive)
+  (let ((on (not my/presence-pressure)))
+    (if (fboundp 'my/settings-set)
+        (my/settings-set 'code-discord-pressure on)
+      (setq my/presence-pressure on))
+    ;; say it now, not at the next line change
+    (when (boundp 'presence--last-known-buffer-name)
+      (setq presence--last-known-buffer-name ""))
+    (message "Discord: %s" (if on "applying pressure" "plain wording"))))
+
 (defun my/presence--details-and-state ()
-  "What the code status says: the line, then the file."
-  (let ((activity (list (cons "details" (format "applying pressure on line %d"
-                                                (line-number-at-pos)))
-                        (cons "state" (truncate-string-to-width
-                                       (format "at %s" (buffer-name)) 128)))))
+  "What the code status says: the line and the file."
+  (let* ((line (line-number-at-pos))
+         (file (buffer-name))
+         (activity
+          (if my/presence-pressure
+              (list (cons "details" (format "applying pressure on line %d" line))
+                    (cons "state" (truncate-string-to-width (format "at %s" file) 128)))
+            (list (cons "details" (truncate-string-to-width (format "editing %s" file) 128))
+                  (cons "state" (format "on line %d" line))))))
     (if (bound-and-true-p presence-display-elapsed)
         (cons (list "timestamps" (cons "start" presence--startup-time)) activity)
       activity)))
-
-;; the tab's code window, wherever you are: not the explorer, a panel or
-;; Claude, and its line is where its cursor was left
 
 (defun my/presence--code-window ()
   "This tab's code window used last, or nil."

@@ -87,7 +87,22 @@
         (should (equal (alist-get "details" activity nil nil #'equal)
                        "applying pressure on line 3"))
         (should (string-prefix-p "at init.el" (alist-get "state" activity nil nil #'equal)))
-        (should-not (string-search "Currently" (format "%S" activity)))))))
+        (should-not (string-search "Currently" (format "%S" activity))))
+      ;; switched off: plainer
+      (let* ((my/presence-pressure nil)
+             (activity (my/presence--details-and-state)))
+        (should (string-prefix-p "editing init.el" (alist-get "details" activity nil nil #'equal)))
+        (should (equal (alist-get "state" activity nil nil #'equal) "on line 3")))
+      ;; the command from SPC SPC flips it, through Settings so it's kept
+      (let ((my/presence-pressure t) (saved nil))
+        (cl-letf (((symbol-function 'my/settings-set)
+                   (lambda (id value) (setq saved (list id value) my/presence-pressure value)))
+                  ((symbol-function 'message) #'ignore))
+          (my/discord-toggle-pressure)
+          (should-not my/presence-pressure)
+          (should (equal saved '(code-discord-pressure nil)))
+          (my/discord-toggle-pressure)
+          (should my/presence-pressure))))))
 
 (ert-deftest discord/code-is-the-tabs-code-window-at-its-cursor ()
   (let ((code (generate-new-buffer "main.rs"))
